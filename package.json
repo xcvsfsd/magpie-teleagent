@@ -1,6 +1,6 @@
 {
   "name": "magpie-teleagent",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "TeleAgent 星辰智能体：把 TeleAgent（中国电信天翼 AI）接进 magpie。",
   "type": "module",
   "main": "./index.mjs",

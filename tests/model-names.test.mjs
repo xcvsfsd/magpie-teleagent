@@ -12,6 +12,7 @@ const IDS = [
   "xing4.1-preview",
   "qwen4-max",
   "kimi-k3.1-pro",
+  "deepseek-v4.1-flash-1214-53zmyk",
 ]
 
 const API_IDS = {
@@ -20,7 +21,7 @@ const API_IDS = {
 
 const alnum = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/gu, "")
 
-test("6 个公开模型 ID / api.id / api.url", () => {
+test("7 个公开模型 ID / api.id / api.url", () => {
   const models = fallbackModels()
   for (const id of IDS) {
     const entry = models[id]
@@ -33,7 +34,7 @@ test("6 个公开模型 ID / api.id / api.url", () => {
   assert.equal(models["chat-flagship"].api.url, "https://agent.teleai.com.cn/superCowork/sapi/api/v1")
 })
 
-test("DISPLAY_NAMES 覆盖 6 个模型且不含未证实版本", () => {
+test("DISPLAY_NAMES 覆盖 7 个模型且不含未证实版本", () => {
   assert.deepEqual(Object.keys(DISPLAY_NAMES).sort(), [...IDS].sort())
   assert.equal(DISPLAY_NAMES["chat-pro"], "Chat Pro · 智能")
   assert.equal(DISPLAY_NAMES["chat-flagship"], "Chat Flagship · 旗舰")
@@ -41,6 +42,7 @@ test("DISPLAY_NAMES 覆盖 6 个模型且不含未证实版本", () => {
   assert.equal(DISPLAY_NAMES["xing4.1-preview"], "Xing 4.1 Preview")
   assert.equal(DISPLAY_NAMES["qwen4-max"], "Qwen4 Max")
   assert.equal(DISPLAY_NAMES["kimi-k3.1-pro"], "Kimi K3.1 Pro")
+  assert.equal(DISPLAY_NAMES["deepseek-v4.1-flash-1214-53zmyk"], "DeepSeek V4.1 Flash 1214 · 53zmyk")
   for (const name of Object.values(DISPLAY_NAMES)) {
     assert.doesNotMatch(name, /GLM-4\.6|GLM（版本未确认）/u)
   }
@@ -72,18 +74,31 @@ test("normalizeModel 不误改未知模型", () => {
   assert.equal(normalizeModel({ model: "xing4.1-preview", display_name: "旧名" }).name, "Xing 4.1 Preview")
 })
 
-test("rate / vision 未被显示名改动影响；兜底表不写猜测的 limit", () => {
+test("rate / vision 与 2026-12-24 实时目录对齐；兜底表写入目录真实上下文", () => {
   const models = fallbackModels()
-  assert.equal(models["chat-pro"].rate, "x0.6")
+  assert.equal(models["chat-pro"].rate, "x0.3")
   assert.equal(models["chat-flagship"].rate, "x1.0")
-  assert.equal(models["chat-flash"].rate, "x0.2")
-  assert.equal(models["qwen4-max"].rate, "x2.1")
-  assert.equal(models["kimi-k3.1-pro"].rate, "x4.3")
+  assert.equal(models["chat-flash"].rate, "x0.1")
+  assert.equal(models["qwen4-max"].rate, "x1.7")
+  assert.equal(models["kimi-k3.1-pro"].rate, "x2.3")
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].rate, "x0.4")
   assert.equal(models["chat-pro"].limit, undefined)
   assert.equal(models["chat-pro"].tag, undefined)
-  assert.equal(models["chat-pro"].capabilities.input.image, true)
+  assert.equal(models["chat-pro"].capabilities.input.image, false)
   assert.equal(models["chat-flagship"].capabilities.input.image, false)
-  assert.equal(models["chat-flash"].capabilities.input.image, true)
+  assert.equal(models["chat-flash"].capabilities.input.image, false)
+  assert.equal(models["xing4.1-preview"].capabilities.input.image, false)
+  assert.equal(models["qwen4-max"].capabilities.input.image, true)
+  assert.equal(models["kimi-k3.1-pro"].capabilities.input.image, true)
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].capabilities.input.image, true)
+  assert.equal(models["xing4.1-preview"].limit.context, 1_000_000)
+  assert.equal(models["xing4.1-preview"].limit.output, 128_000)
+  assert.equal(models["qwen4-max"].limit.context, 1_000_000)
+  assert.equal(models["qwen4-max"].limit.output, 65_536)
+  assert.equal(models["kimi-k3.1-pro"].limit.context, 1_000_000)
+  assert.equal(models["kimi-k3.1-pro"].limit.output, 65_536)
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].limit.context, 1_000_000)
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].limit.output, 65_536)
 })
 
 test("上下文规则：有真实值才写 limit.context 与 K tag；满 1M 归一 1,000,000 且不写 tag", () => {
@@ -170,6 +185,61 @@ test("输出上限：仅上游正数 max_tokens/max_output_tokens 才写 limit.o
   assert.equal(normalizeModel({ model: "chat-pro", max_output_tokens: 16_000 }).limit.output, 16_000)
   assert.equal(normalizeModel({ model: "chat-pro" }).limit, undefined)
   assert.equal(fallbackModels()["chat-pro"].limit, undefined)
+})
+
+test("目录新形状：capabilities.input.image 优先于旧静态表，context_limit 对象取 context/output", () => {
+  // 实时目录：chat-pro 标 image=false（旧静态表曾写 true）
+  const fromCatalogFalse = normalizeModel({
+    model: "chat-pro",
+    capabilities: { input: { text: true, image: false }, output: { text: true }, attachment: true },
+  })
+  assert.equal(fromCatalogFalse.capabilities.input.image, false)
+  assert.equal(fromCatalogFalse.attachment, false)
+
+  // 实时目录：qwen4-max / kimi / deepseek 标 image=true（旧静态表曾缺）
+  for (const [rawId, publicId] of [
+    ["qwen4-max", "qwen4-max"],
+    ["kimi-k3.1-pro-a", "kimi-k3.1-pro"],
+    ["deepseek-v4.1-flash-1214-53zmyk", "deepseek-v4.1-flash-1214-53zmyk"],
+  ]) {
+    const entry = normalizeModel({
+      model: rawId,
+      display_name: "上游名",
+      capabilities: { input: { text: true, image: true }, output: { text: true }, attachment: true },
+      context_limit: { output: 65_536, context: 1_000_000 },
+      points_multiplier: "0.4",
+    })
+    assert.equal(entry.id, publicId)
+    assert.equal(entry.api.id, rawId)
+    assert.equal(entry.capabilities.input.image, true, rawId)
+    assert.equal(entry.limit.context, 1_000_000, rawId)
+    assert.equal(entry.limit.output, 65_536, rawId)
+    assert.equal(entry.rate, "x0.4", rawId)
+  }
+
+  // 字符串布尔也认；未知模型缺字段时保守 false
+  assert.equal(normalizeModel({ model: "foo", capabilities: { input: { image: "true" } } }).capabilities.input.image, true)
+  assert.equal(normalizeModel({ model: "chat-flagship", capabilities: { input: { image: "false" } } }).capabilities.input.image, false)
+  assert.equal(normalizeModel({ model: "foo" }).capabilities.input.image, false)
+
+  // 对象形态：有 context 直接取；没有 context 时 input + output 兜底；xing 的 output 128000
+  const xing = normalizeModel({
+    model: "xing4.1-preview",
+    display_name: "Xing4.1-Preview",
+    capabilities: { input: { text: true, image: false } },
+    context_limit: { input: 896_000, output: 128_000, context: 1_024_000 },
+  })
+  assert.equal(xing.id, "xing4.1-preview")
+  assert.equal(xing.limit.context, 1_000_000)
+  assert.equal(xing.limit.output, 128_000)
+  assert.equal("tag" in xing, false)
+  assert.equal(xing.name, "Xing 4.1 Preview")
+  assert.equal(xing.capabilities.input.image, false)
+
+  const summed = normalizeModel({ model: "foo", context_limit: { input: 400_000, output: 100_000 } })
+  assert.equal(summed.limit.context, 500_000)
+  assert.equal(summed.limit.output, 100_000)
+  assert.equal(summed.tag, "500K")
 })
 
 test("不无条件添加 reasoning / variants", () => {

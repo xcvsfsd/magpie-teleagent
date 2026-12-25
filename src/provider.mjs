@@ -51,10 +51,16 @@ export const ICON =
   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjMDA2OGI3Ii8+PHBhdGggZD0iTTY0IDI0bDkuMiAyMi44TDk2IDU2bC0yMi44IDkuMkw2NCA4OGwtOS4yLTIyLjhMMzIgNTZsMjIuOC05LjJ6IiBmaWxsPSIjZmZmIi8+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNDciIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLW9wYWNpdHk9Ii4zNSIgc3Ryb2tlLXdpZHRoPSIzIi8+PC9zdmc+"
 
 /**
- * 支持图片输入的模型（2026-11-11 真机实测；目录接口没有 modality 字段）：
- * chat-pro / chat-flash 能读图（prompt_tokens 明显包含图像），chat-flagship 明确回「无法处理图片」。
+ * 支持图片输入的兜底表（2026-12-24 实时目录 `capabilities.input.image`；目录带该字段时以目录为准）：
+ * 目录标 image=true 的是 qwen4-max / kimi-k3.1-pro-a / deepseek-v4.1-flash-1214-53zmyk；
+ * chat-pro / chat-flagship / chat-flash / xing4.1-preview 目录标 false（覆盖 2026-11-11 旧探测）。
  */
-export const VISION_MODELS = Object.freeze(["chat-pro", "chat-flash"])
+export const VISION_MODELS = Object.freeze([
+  "qwen4-max",
+  "kimi-k3.1-pro",
+  "kimi-k3.1-pro-a",
+  "deepseek-v4.1-flash-1214-53zmyk",
+])
 
 /**
  * Local display names: UI text only; id / api.id / api.url stay unchanged.
@@ -78,6 +84,7 @@ export const DISPLAY_NAMES = Object.freeze({
   "xing4.1-preview": "Xing 4.1 Preview",
   "qwen4-max": "Qwen4 Max",
   "kimi-k3.1-pro": "Kimi K3.1 Pro",
+  "deepseek-v4.1-flash-1214-53zmyk": "DeepSeek V4.1 Flash 1214 · 53zmyk",
 })
 
 function stripProviderPrefix(value) {
@@ -216,14 +223,15 @@ export function modelEntry({ id, apiId = id, name, rate, description, context, o
   }
 }
 
-/** 未登录 / 目录失败时的兜底：与 2026-12-17 在线目录的 6 个模型对齐；没有上游真实值，不写 limit */
+/** 未登录 / 目录失败时的兜底：与 2026-12-24 在线目录的 7 个模型对齐（倍率/上下文/输出为目录真实值） */
 export function fallbackModels() {
   return {
-    "chat-pro": modelEntry({ id: "chat-pro", name: DISPLAY_NAMES["chat-pro"], rate: "x0.6", isDefault: true, vision: VISION_MODELS.includes("chat-pro") }),
+    "chat-pro": modelEntry({ id: "chat-pro", name: DISPLAY_NAMES["chat-pro"], rate: "x0.3", isDefault: true, vision: VISION_MODELS.includes("chat-pro") }),
     "chat-flagship": modelEntry({ id: "chat-flagship", name: DISPLAY_NAMES["chat-flagship"], rate: "x1.0", vision: VISION_MODELS.includes("chat-flagship") }),
-    "chat-flash": modelEntry({ id: "chat-flash", name: DISPLAY_NAMES["chat-flash"], rate: "x0.2", vision: VISION_MODELS.includes("chat-flash") }),
-    "xing4.1-preview": modelEntry({ id: "xing4.1-preview", name: DISPLAY_NAMES["xing4.1-preview"], vision: VISION_MODELS.includes("xing4.1-preview") }),
-    "qwen4-max": modelEntry({ id: "qwen4-max", name: DISPLAY_NAMES["qwen4-max"], rate: "x2.1", vision: VISION_MODELS.includes("qwen4-max") }),
-    "kimi-k3.1-pro": modelEntry({ id: "kimi-k3.1-pro", apiId: "kimi-k3.1-pro-a", name: DISPLAY_NAMES["kimi-k3.1-pro"], rate: "x4.3", vision: VISION_MODELS.includes("kimi-k3.1-pro") }),
+    "chat-flash": modelEntry({ id: "chat-flash", name: DISPLAY_NAMES["chat-flash"], rate: "x0.1", vision: VISION_MODELS.includes("chat-flash") }),
+    "xing4.1-preview": modelEntry({ id: "xing4.1-preview", name: DISPLAY_NAMES["xing4.1-preview"], context: 1_024_000, output: 128_000, vision: VISION_MODELS.includes("xing4.1-preview") }),
+    "qwen4-max": modelEntry({ id: "qwen4-max", name: DISPLAY_NAMES["qwen4-max"], rate: "x1.7", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("qwen4-max") }),
+    "kimi-k3.1-pro": modelEntry({ id: "kimi-k3.1-pro", apiId: "kimi-k3.1-pro-a", name: DISPLAY_NAMES["kimi-k3.1-pro"], rate: "x2.3", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("kimi-k3.1-pro") }),
+    "deepseek-v4.1-flash-1214-53zmyk": modelEntry({ id: "deepseek-v4.1-flash-1214-53zmyk", name: DISPLAY_NAMES["deepseek-v4.1-flash-1214-53zmyk"], rate: "x0.4", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("deepseek-v4.1-flash-1214-53zmyk") }),
   }
 }

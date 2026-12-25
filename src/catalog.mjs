@@ -191,6 +191,52 @@ function normalizeOptions(options) {
   return { account: options }
 }
 
+function firstPositive(obj, keys) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined
+  for (const key of keys) {
+    const n = positiveInteger(obj[key])
+    if (n !== undefined) return n
+  }
+  return undefined
+}
+
+/** 上下文窗口：数值 context_limit 或对象形态 { input, output, context }（2026-12-24 实时目录） */
+function upstreamContextOf(raw) {
+  const limit = raw?.context_limit
+  if (limit && typeof limit === "object" && !Array.isArray(limit)) {
+    const explicit = firstPositive(limit, ["context", "context_length", "max_input_tokens", "context_window", "max_context_tokens", "total_tokens"])
+    if (explicit !== undefined) return explicit
+    const input = firstPositive(limit, ["input", "input_tokens"])
+    const output = firstPositive(limit, ["output", "output_tokens"])
+    if (input !== undefined && output !== undefined) return input + output
+    return input
+  }
+  return positiveInteger(limit)
+    ?? firstPositive(raw, ["context_length", "max_input_tokens", "context_window", "max_context_tokens"])
+}
+
+function upstreamOutputOf(raw) {
+  const limit = raw?.context_limit
+  if (limit && typeof limit === "object" && !Array.isArray(limit)) {
+    const nested = firstPositive(limit, ["output", "output_tokens", "max_output_tokens", "max_tokens"])
+    if (nested !== undefined) return nested
+  }
+  return firstPositive(raw, ["max_output_tokens", "max_tokens", "max_completion_tokens", "output_limit"])
+}
+
+/** 图片输入能力：优先目录 capabilities.input.image（布尔/字符串布尔），缺省回退静态兜底表 */
+function supportsImageInput(raw, rawId, id) {
+  const capabilities = normalizedKeyMap(raw?.capabilities)
+  const input = normalizedKeyMap(capabilities.get("input"))
+  if (input.has("image")) {
+    const value = input.get("image")
+    if (typeof value === "boolean") return value
+    if (flagOn(value)) return true
+    if (flagOff(value)) return false
+  }
+  return VISION_MODELS.includes(rawId) || VISION_MODELS.includes(id)
+}
+
 export function normalizeModel(raw, options, legacyOptions) {
   const rawId = String(raw?.model ?? "").trim()
   if (!rawId) return undefined
@@ -204,17 +250,8 @@ export function normalizeModel(raw, options, legacyOptions) {
   const display = String(raw?.display_name ?? "").trim() || id
   // Known aliases use the local display table; unknown models keep upstream display_name.
   const name = DISPLAY_NAMES[id] ?? display
-  const upstreamContext =
-    positiveInteger(raw?.context_limit)
-    ?? positiveInteger(raw?.context_length)
-    ?? positiveInteger(raw?.max_input_tokens)
-    ?? positiveInteger(raw?.context_window)
-    ?? positiveInteger(raw?.max_context_tokens)
-  const upstreamOutput =
-    positiveInteger(raw?.max_output_tokens)
-    ?? positiveInteger(raw?.max_tokens)
-    ?? positiveInteger(raw?.max_completion_tokens)
-    ?? positiveInteger(raw?.output_limit)
+  const upstreamContext = upstreamContextOf(raw)
+  const upstreamOutput = upstreamOutputOf(raw)
   const existingTag = typeof raw?.tag === "string" ? raw.tag : undefined
   return modelEntry({
     id,
@@ -228,8 +265,8 @@ export function normalizeModel(raw, options, legacyOptions) {
     output: upstreamOutput,
     tag: existingTag,
     isDefault: raw?.is_default === true,
-    // 目录没有 modality：按真机实测的模型能力表标注，未知模型保守为 false
-    vision: VISION_MODELS.includes(rawId) || VISION_MODELS.includes(id),
+    // 目录 capabilities.input.image 优先；没有该字段时按静态兜底表，未知模型保守为 false
+    vision: supportsImageInput(raw, rawId, id),
   })
 }
 

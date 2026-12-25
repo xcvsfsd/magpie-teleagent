@@ -56,11 +56,12 @@ test("插件装配：config / 两个登录方式 / 五个 auth 钩子 / provider
   assert.equal(cfg.provider.teleagent.npm, "@ai-sdk/openai-compatible")
   assert.equal(cfg.provider.teleagent.models["chat-pro"].limit, undefined)
   assert.equal(cfg.provider.teleagent.models["chat-pro"].tag, undefined)
-  assert.equal(cfg.provider.teleagent.models["chat-pro"].rate, "x0.6")
+  assert.equal(cfg.provider.teleagent.models["chat-pro"].rate, "x0.3")
   assert.equal(cfg.provider.teleagent.models["chat-pro"].capabilities.toolcall, true)
-  assert.equal(cfg.provider.teleagent.models["chat-pro"].capabilities.input.image, true)
+  assert.equal(cfg.provider.teleagent.models["chat-pro"].capabilities.input.image, false)
   assert.equal(cfg.provider.teleagent.models["chat-flagship"].capabilities.input.image, false)
-  assert.equal(cfg.provider.teleagent.models["chat-flash"].capabilities.input.image, true)
+  assert.equal(cfg.provider.teleagent.models["chat-flash"].capabilities.input.image, false)
+  assert.equal(cfg.provider.teleagent.models["qwen4-max"].capabilities.input.image, true)
 
   assert.equal(plugin.auth.provider, "teleagent")
   assert.equal(plugin.auth.maxConcurrency, 3)
@@ -77,6 +78,7 @@ test("插件装配：config / 两个登录方式 / 五个 auth 钩子 / provider
     "chat-flagship",
     "chat-flash",
     "chat-pro",
+    "deepseek-v4.1-flash-1214-53zmyk",
     "kimi-k3.1-pro",
     "qwen4-max",
     "xing4.1-preview",
@@ -615,8 +617,55 @@ test("模型目录：model-options 归一（倍率/默认档/仅上游真实上�
   assert.equal(models["chat-flagship"].limit, undefined)
   assert.equal(models["chat-flagship"].tag, undefined)
   assert.equal(models["chat-flash"].limit, undefined)
-  assert.equal(models["chat-pro"].capabilities.input.image, true)
+  assert.equal(models["chat-pro"].capabilities.input.image, false)
   assert.equal(models["chat-flagship"].capabilities.input.image, false)
+})
+
+test("模型目录：2026-12-24 实时形状（capabilities / 对象 context_limit / 新 deepseek id）", async () => {
+  const identity = deviceIdentity("acct-123")
+  const fetchImpl = async () => jsonResponse({
+    code: 0,
+    data: {
+      language: "zh-CN",
+      version: "a141eff1",
+      models: [
+        {
+          model: "qwen4-max",
+          display_name: "Qwen4-Max",
+          points_multiplier: "1.7",
+          context_limit: { output: 65_536, context: 1_000_000 },
+          capabilities: { input: { text: true, image: true, pdf: false, audio: false, video: false }, output: { text: true }, attachment: true },
+        },
+        {
+          model: "kimi-k3.1-pro-a",
+          display_name: "Kimi K3.1 Pro",
+          points_multiplier: "2.3",
+          context_limit: { output: 65_536, context: 1_000_000 },
+          capabilities: { input: { text: true, image: true }, output: { text: true }, attachment: true },
+        },
+        {
+          model: "deepseek-v4.1-flash-1214-53zmyk",
+          display_name: "DeepSeek V4.1 Flash 1214",
+          points_multiplier: "0.4",
+          context_limit: { output: 65_536, context: 1_000_000 },
+          capabilities: { input: { text: true, image: true }, output: { text: true }, attachment: true },
+        },
+      ],
+    },
+  })
+  const { models } = await fetchCatalog({ token: VECTOR.token, identity, fetchImpl })
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-1214-53zmyk", "kimi-k3.1-pro", "qwen4-max"])
+  assert.equal(models["kimi-k3.1-pro"].api.id, "kimi-k3.1-pro-a")
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].name, "DeepSeek V4.1 Flash 1214 · 53zmyk")
+  for (const id of ["qwen4-max", "kimi-k3.1-pro", "deepseek-v4.1-flash-1214-53zmyk"]) {
+    assert.equal(models[id].limit.context, 1_000_000, id)
+    assert.equal(models[id].limit.output, 65_536, id)
+    assert.equal(models[id].capabilities.input.image, true, id)
+    assert.equal(models[id].tag, undefined, id)
+  }
+  assert.equal(models["qwen4-max"].rate, "x1.7")
+  assert.equal(models["kimi-k3.1-pro"].rate, "x2.3")
+  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].rate, "x0.4")
 })
 
 test("provider.models：按账号过滤隐藏/无权限条目，回退剔除显式禁用，缓存区分账号", async () => {
@@ -662,7 +711,7 @@ test("provider.models：按账号过滤隐藏/无权限条目，回退剔除显�
   assert.deepEqual(Object.keys(modelsA), ["chat-pro"])
   const modelsB = await plugin.provider.models(undefined, { auth: authB })
   // 目录全部显式禁用时退回静态兜底，但明确禁用/不可用条目绝不列出
-  assert.deepEqual(Object.keys(modelsB).sort(), ["chat-flash", "chat-pro", "kimi-k3.1-pro", "xing4.1-preview"])
+  assert.deepEqual(Object.keys(modelsB).sort(), ["chat-flash", "chat-pro", "deepseek-v4.1-flash-1214-53zmyk", "kimi-k3.1-pro", "xing4.1-preview"])
   assert.equal(modelsB["chat-flagship"], undefined)
   assert.equal(modelsB["qwen4-max"], undefined)
   await plugin.provider.models(undefined, { auth: authA })
@@ -1111,4 +1160,42 @@ test("loader.fetch：上游 40301 → 401 + signing_error + kept", async () => {
   assert.equal(response.status, 401)
   assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
   assert.equal(payload.error.code, "signing_error")
+})
+
+test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id，错误体带 model/error.model", async () => {
+  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  const url = "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions"
+
+  // 公开 id kimi-k3.1-pro → 上游 raw kimi-k3.1-pro-a；上游 429
+  const fetch429 = async () => new Response(
+    JSON.stringify({ message: "too many requests" }),
+    { status: 429, headers: { "content-type": "application/json", "retry-after": "30" } },
+  )
+  const plugin = await TeleAgentPlugin({}, { fetch: fetch429 })
+  const loaded = await plugin.auth.loader(async () => auth)
+  const response = await loaded.fetch(url, {
+    method: "POST",
+    body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: false }),
+  })
+  const payload = await response.json()
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get("x-magpie-error-model"), "kimi-k3.1-pro-a")
+  assert.equal(payload.model, "kimi-k3.1-pro-a")
+  assert.equal(payload.error.model, "kimi-k3.1-pro-a")
+  assert.equal(payload.error.code, "rate_limited")
+
+  // 未知模型 404：归属 id 原样
+  const plugin404 = await TeleAgentPlugin({}, {
+    fetch: async () => new Response(JSON.stringify({ message: "model not found" }), { status: 404, headers: { "content-type": "application/json" } }),
+  })
+  const loaded404 = await plugin404.auth.loader(async () => auth)
+  const response404 = await loaded404.fetch(url, {
+    method: "POST",
+    body: JSON.stringify({ model: "chat-flash", messages: [], stream: false }),
+  })
+  const payload404 = await response404.json()
+  assert.equal(response404.status, 404)
+  assert.equal(response404.headers.get("x-magpie-error-model"), "chat-flash")
+  assert.equal(payload404.error.model, "chat-flash")
+  assert.equal(payload404.error.code, "model_not_found")
 })

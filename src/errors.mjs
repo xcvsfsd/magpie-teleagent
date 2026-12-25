@@ -25,11 +25,10 @@ export class ApiError extends Error {
   }
 }
 
-export function errorResponse(status, code, message, headers = {}) {
+export function errorResponse(status, code, message, headers = {}, model = "") {
+  const error = { message: String(message ?? ""), type: "upstream_error", code, status, ...(model ? { model } : {}) }
   return new Response(
-    JSON.stringify({
-      error: { message: String(message ?? ""), type: "upstream_error", code, status },
-    }),
+    JSON.stringify({ ...(model ? { model } : {}), error }),
     { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } },
   )
 }

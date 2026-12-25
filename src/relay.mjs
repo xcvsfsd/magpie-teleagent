@@ -127,6 +127,9 @@ function cleanBodyHeaders(headers) {
 /** 上游响应 → 客户端 Response；stream 是请求里的 stream 标志，content-type 缺失时用它决定 SSE/JSON 改写 */
 export async function toClientResponse(response, requestedModel = "", { stream = false } = {}) {
   const contentType = String(response.headers.get("content-type") ?? "")
+  // 报错归属：非 2xx/错误页带实际发往上游的模型 id（头 x-magpie-error-model + 体 model/error.model）
+  const errorModel = requestedModel ? apiModelIdOf(requestedModel) : ""
+  const modelHeaders = (extra = {}) => (errorModel ? { "x-magpie-error-model": errorModel, ...extra } : extra)
 
   if (!response.ok) {
     const extra = retryHeaders(response)
@@ -142,23 +145,25 @@ export async function toClientResponse(response, requestedModel = "", { stream =
         401,
         CODES.signingError,
         `${upstreamMessage(json, text)}（签名与上游不一致，不是账号问题）`,
-        { "X-Magpie-Sign-In": "kept", ...extra },
+        modelHeaders({ "X-Magpie-Sign-In": "kept", ...extra }),
+        errorModel,
       )
     }
     const status = Number(response.status) || 502
     if (/html/i.test(contentType)) {
-      return errorResponse(status, CODES.upstreamUnavailable, `上游返回了 HTML 错误页（HTTP ${status}）`, extra)
+      return errorResponse(status, CODES.upstreamUnavailable, `上游返回了 HTML 错误页（HTTP ${status}）`, modelHeaders(extra), errorModel)
     }
     return errorResponse(
       status,
       codeForStatus(status),
       upstreamMessage(json, text),
-      status === 403 ? { "X-Magpie-Sign-In": "kept", ...extra } : extra,
+      modelHeaders(status === 403 ? { "X-Magpie-Sign-In": "kept", ...extra } : extra),
+      errorModel,
     )
   }
 
   if (/html/i.test(contentType)) {
-    return errorResponse(401, CODES.sessionExpired, "token 已失效（上游返回登录页），请重新登录")
+    return errorResponse(401, CODES.sessionExpired, "token 已失效（上游返回登录页），请重新登录", modelHeaders(), errorModel)
   }
 
   if (!requestedModel) {
@@ -261,7 +266,7 @@ export async function relayChat({ url, token, identity, body, stream, signal, fe
       { stream: false },
     )
   }
-  return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试")
+  return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试", {}, requestedModel ? apiModelIdOf(requestedModel) : "")
 }
 
 export function chatSignal(signal) {

@@ -1,8 +1,12 @@
 # 模型身份与版本核实（2026-11-13）
 
+## 2026-12-24 更新
+
+当日实时 `GET /api/v1/model-options?language=zh-CN`（HTTP 200）返回 7 个模型：`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` / `qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk`（显示名 `DeepSeek V4.1 Flash 1214`），并直接带 `capabilities.input.image` 与对象形态 `context_limit`（`{ input, output, context }`）。因此下文「官方目录只暴露 chat-* 三个别名」「插件不提供自定义底层模型选择」只适用于 2026-11-13 当时的目录；插件现在按目录条目列出并转发，包括 `deepseek-v4.1-flash-1214-53zmyk`。三个 `chat-*` 档位的底层模型版本仍不能由目录、自报或回退行为证明。
+
 ## 结论
 
-**目前不能确认三个档位的具体底层模型或版本。** `Z.ai / GLM` 是重要线索，但不是定版证明。官方目录和响应元数据只暴露 `chat-pro` / `chat-flagship` / `chat-flash` 别名，不应据此把旗舰写成 GLM-4.6，或把旗舰/极速分别写成 GLM-5.3 / GLM-5.3-Flash。
+**目前不能确认三个档位的具体底层模型或版本。** `Z.ai / GLM` 是重要线索，但不是定版证明。2026-11-13 当时官方目录和响应元数据只暴露 `chat-pro` / `chat-flagship` / `chat-flash` 别名（后来目录另增独立模型，见文首更新），不应据此把旗舰写成 GLM-4.6，或把旗舰/极速分别写成 GLM-5.3 / GLM-5.3-Flash。
 
 ## 已完成的参考对照
 
@@ -41,7 +45,7 @@
 | `glm-4.6` | `1024` | 闭式公式 | `Test d'empreinte du modèle` | `OpenAI o3` |
 | `glm-does-not-exist` | `1024` | 闭式公式 | `Test d'empreinte du modèle` | `OpenAI o3` |
 
-完全不存在的 `glm-does-not-exist` 与几个真实 GLM 名称在确定性输出上相同，说明这些名称并没有稳定切换到不同底层模型，而是进入了同一回退通道；身份自报本身又随请求变化。`model-options` 只列 `chat-*` 三个别名，带 `include_hidden` 等参数会被网关拒绝；引擎二进制里也没有别名到上游型号的映射。因此插件**不提供自定义底层模型选择**，避免把回退结果误标成某个真实模型。
+完全不存在的 `glm-does-not-exist` 与几个真实 GLM 名称在确定性输出上相同，说明这些名称并没有稳定切换到不同底层模型，而是进入了同一回退通道；身份自报本身又随请求变化。2026-11-13 当时的 `model-options` 只列 `chat-*` 三个别名，带 `include_hidden` 等参数会被网关拒绝；引擎二进制里也没有别名到上游型号的映射。因此插件**不提供自定义底层模型选择**，避免把回退结果误标成某个真实模型；目录后来列出的独立模型按目录条目原样转发。
 
 ## 对文档与 issue 的处理
 

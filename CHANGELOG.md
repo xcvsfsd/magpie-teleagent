@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.9.4 — 2026-12-24
+
+- 模型能力位改读实时目录：目录条目现在带 `capabilities.input.image`（布尔或字符串布尔），优先用它决定 `vision` / `attachment`；缺该字段时才回退静态 `VISION_MODELS`。静态兜底同步为目录值（`qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk` 为 true；`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` 为 false，覆盖 2026-11-11 旧探测）。
+- 上下文与输出支持对象形态 `context_limit`：`{ input, output, context }` 取 `context` / `output`（缺 `context` 时 `input + output`）；`xing4.1-preview` 1,024,000 归一 1,000,000、输出 128,000，`qwen4-max` / `kimi-k3.1-pro` / `deepseek-v4.1-flash-1214-53zmyk` 上下文 1,000,000、输出 65,536。
+- 兜底表同步到 7 个模型与实时目录倍率（`chat-pro` x0.3、`chat-flash` x0.1、`qwen4-max` x1.7、`kimi-k3.1-pro` x2.3、新增 `deepseek-v4.1-flash-1214-53zmyk` x0.4，显示名 `DeepSeek V4.1 Flash 1214 · 53zmyk`）。
+- 上游报错归属：上游非 2xx（含 429 / 404 / 400 / 403）、HTML 错误页与连续空响应 503 带 `x-magpie-error-model` 头（实际发往上游的模型 id，公开 id 会映射回 raw）及 JSON 顶层 / `error.model`。
+- 文档：去掉「目录只暴露 chat-* 别名」「不支持指定 DeepSeek V4.1 Flash 1214」过时结论；说明目录新字段与错误归属。
+- 验证：`node --test` 82 项通过；`npm run check` 通过；实时目录 GET 200。经 3426 实发 chat 被上游 `401 current user is banned` 挡住（账号状态，非模型 id 问题），chat / vision 实发未验证。
+
 ## Unreleased
 
 - 积分到期：`auth.usage` 的「积分」窗口带 `runsOutAt` / `runsOut`，取最早到期且有余额的积分包（来自 points/detail 的 `effectiveEnd`）；已过期/余额 0/非法时间的包不算。`magpie quota` 与 Usage Board 的临期提示、`routing=expiring` 排序用得上。
@@ -7,6 +16,7 @@
 - 上游繁忙（503）原地重试：最多 5 次（退避 300/700/1500/3000/5000ms），覆盖流式/非流式，复用消息/会话 id 并重新签名；5 次用尽才把上游 503 原文交给 agent。401/403/429/500 不在此重试。可用 `busyRetry: { count, delaysMs }` 覆盖。
 - WSL 直接读宿主 Windows 客户端数据：自动定位 `/mnt/c/Users/<用户>/.local/share/TeleAgent`，DPAPI 主密钥经 `powershell.exe` 解出（与 Windows 客户端同一 CurrentUser 作用域），无需后台复制镜像；可用 `TELEAGENT_WIN_USERS` / `TELEAGENT_WIN_ROOT` / `TELEAGENT_POWERSHELL` 覆盖。
 - 验证：`node --test` 89 项通过；`npm run check` 通过。
+
 
 ## 0.9.3 — 2026-12-23
 
