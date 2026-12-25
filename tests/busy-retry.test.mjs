@@ -64,7 +64,7 @@ test("busyRetryConfig：默认最多重试 5 次、沿用内置退避；count/de
 
 test("loader：503 后原地重试直到 200；请求体与消息/会话 id 不变", async () => {
   const { fetchImpl, state } = busyFetch(2)
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, busyRetry: { count: 4, delaysMs: [0, 0, 0, 0] } })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl, busyRetry: { count: 4, delaysMs: [0, 0, 0, 0] } })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -75,14 +75,19 @@ test("loader：503 后原地重试直到 200；请求体与消息/会话 id 不�
   assert.equal((await response.json()).model, "chat-flash")
   assert.deepEqual(state.bodies[0], state.bodies[1])
   assert.deepEqual(state.bodies[1], state.bodies[2])
+  assert.equal(state.bodies[0].stream, true)
   assert.equal(state.histories[0]["x-message-id"], state.histories[1]["x-message-id"])
   assert.equal(state.histories[0]["x-session-id"], state.histories[1]["x-session-id"])
+  assert.equal(state.histories[0]["X-TeleAI-Query-ID"], state.histories[1]["X-TeleAI-Query-ID"])
+  assert.equal(state.histories[0]["X-Request-ID"], state.histories[1]["X-Request-ID"])
+  assert.notEqual(state.histories[0]["X-SuperAgent-Nonce"], state.histories[1]["X-SuperAgent-Nonce"], "每次重试重新签名 nonce")
+  assert.equal(new Headers(state.histories[0]).get("Authorization"), "Bearer test-gateway-key")
 })
 
 test("loader：连续 503 用满重试次数后返回上游 503 原文", async () => {
   // 走路由组/直连路径：非流式 + 没有可选模型列表，loader 自己解析 stream 为 false，不再触发空响应重试
   const { fetchImpl, state } = busyFetch(99)
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, busyRetry: { count: 2, delaysMs: [0, 0] } })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl, busyRetry: { count: 2, delaysMs: [0, 0] } })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -104,7 +109,7 @@ test("loader：流式请求也走 503 重试", async () => {
     if (state.calls === 1) return jsonResponse(BUSY_JSON, 503)
     return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, busyRetry: { count: 1, delaysMs: [0] } })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl, busyRetry: { count: 1, delaysMs: [0] } })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -121,7 +126,7 @@ test("loader：401 不触发 503 重试", async () => {
     calls += 1
     return jsonResponse({ code: 401, message: "unauthorized" }, 401)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, busyRetry: { count: 4, delaysMs: [0, 0, 0, 0] } })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl, busyRetry: { count: 4, delaysMs: [0, 0, 0, 0] } })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",

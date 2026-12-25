@@ -63,7 +63,7 @@ test("loader：请求前缀归一并把 JSON 响应 model 无条件改成公开 
     captured = JSON.parse(String(init.body))
     return jsonResponse({ model: "Chat Flash · 极速", choices: [{ message: { role: "assistant", content: "ok" } }] })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -77,7 +77,7 @@ test("loader：请求前缀归一并把 JSON 响应 model 无条件改成公开 
     choices: [{ message: { role: "assistant", content: "ok" } }],
     usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
   })
-  const plugin2 = await TeleAgentPlugin({}, { fetch: swapFetch })
+  const plugin2 = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: swapFetch })
   const loaded2 = await plugin2.auth.loader(async () => AUTH())
   const response2 = await loaded2.fetch(URL_CHAT, {
     method: "POST",
@@ -102,7 +102,7 @@ test("loader：SSE 帧里的 model 无条件改写，[DONE] 与 usage 保留", a
     status: 200,
     headers: { "content-type": "text/event-stream", "content-length": String(sse.length) },
   })
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -127,7 +127,7 @@ test("loader：流式请求收到非 SSE JSON（content-type 缺失/text/plain�
         usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
       }), { status: 200, headers })
     }
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
@@ -142,7 +142,7 @@ test("loader：流式请求收到非 SSE JSON（content-type 缺失/text/plain�
   }
 })
 
-test("loader：SSE 多行 data 合并改写后不多出空行", async () => {
+test("loader：SSE 多行 data 流式透传改写；非流式本地聚合成 JSON", async () => {
   const sse = [
     'data: {"model":"kimi-k3.1-pro-a",',
     'data: "choices":[{"delta":{"content":"hi"}}]}',
@@ -151,22 +151,37 @@ test("loader：SSE 多行 data 合并改写后不多出空行", async () => {
     "",
     "",
   ].join("\n")
-  for (const [headers, stream] of [
-    [{ "content-type": "text/event-stream" }, true],
-    [{ "content-type": "text/plain" }, false],
-  ]) {
-    const fetchImpl = async () => new Response(sse, { status: 200, headers })
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  for (const headers of [{ "content-type": "text/event-stream" }, { "content-type": "text/plain" }]) {
+    const fetchImpl = async (_url, init) => {
+      assert.equal(JSON.parse(String(init.body)).stream, true)
+      return new Response(sse, { status: 200, headers })
+    }
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
-      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream }),
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: true }),
     })
     const text = await response.text()
     assert.ok(text.includes('"model":"kimi-k3.1-pro"'))
     assert.ok(!text.includes("kimi-k3.1-pro-a"))
     assert.ok(!/\n\n\n/u.test(text), JSON.stringify(text))
     assert.equal(text, 'data: {"model":"kimi-k3.1-pro","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n')
+  }
+
+  for (const headers of [{ "content-type": "text/event-stream" }, { "content-type": "text/plain" }]) {
+    const fetchImpl = async () => new Response(sse, { status: 200, headers })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: false }),
+    })
+    assert.match(response.headers.get("content-type"), /^application\/json/u)
+    const payload = await response.json()
+    assert.equal(payload.object, "chat.completion")
+    assert.equal(payload.model, "kimi-k3.1-pro")
+    assert.equal(payload.choices[0].message.content, "hi")
   }
 })
 
@@ -190,7 +205,7 @@ test("loader：SSE 请求 raw id kimi-k3.1-pro-a 回显为公开 id（含缺失/
       captured = JSON.parse(String(init.body))
       return new Response(sse, { status: 200, headers })
     }
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
@@ -219,7 +234,7 @@ test("loader：非流式 JSON 在缺失/text content-type 下也改写 raw id，
       }),
       { status: 200, headers },
     )
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
@@ -238,7 +253,7 @@ test("loader：异常 content-type 下真实换模型也改写为请求的公开
     JSON.stringify({ model: "chat-pro", choices: [{ message: { role: "assistant", content: "ok" } }] }),
     { status: 200, headers: { "content-type": "text/plain" } },
   )
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const response = await loaded.fetch(URL_CHAT, {
     method: "POST",
@@ -280,7 +295,7 @@ test("loader：stream=true 且缺失/text content-type 的纯文本原样透传�
   for (const [headers, asBytes] of [[{}, true], [{ "content-type": "text/plain" }, false]]) {
     for (const plain of ["upstream plain text", "line1\nline2\n"]) {
       const fetchImpl = async () => new Response(asBytes ? encoder.encode(plain) : plain, { status: 200, headers })
-      const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+      const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
       const loaded = await plugin.auth.loader(async () => AUTH())
       const response = await loaded.fetch(URL_CHAT, {
         method: "POST",
@@ -300,7 +315,7 @@ test("loader：嗅探仅把含 JSON data 事件或 data: [DONE] 的 body 当 SSE
     for (const plain of plains) {
       for (const asBytes of [true, false]) {
         const fetchImpl = async () => new Response(asBytes ? encoder.encode(plain) : plain, { status: 200, headers })
-        const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+        const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
         const loaded = await plugin.auth.loader(async () => AUTH())
         const response = await loaded.fetch(URL_CHAT, {
           method: "POST",
@@ -322,7 +337,7 @@ test("loader：嗅探仅把含 JSON data 事件或 data: [DONE] 的 body 当 SSE
       controller.close()
     },
   })
-  const chunkedPlugin = await TeleAgentPlugin({}, { fetch: async () => new Response(chunked, { status: 200, headers: {} }) })
+  const chunkedPlugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: async () => new Response(chunked, { status: 200, headers: {} }) })
   const chunkedLoaded = await chunkedPlugin.auth.loader(async () => AUTH())
   const chunkedResponse = await chunkedLoaded.fetch(URL_CHAT, {
     method: "POST",
@@ -342,7 +357,7 @@ test("loader：嗅探仅把含 JSON data 事件或 data: [DONE] 的 body 当 SSE
       "",
     ].join("\n")
     const fetchImpl = async () => new Response(sse, { status: 200, headers })
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
@@ -383,7 +398,7 @@ test("loader：聊天完成响应缺 model 或 model 非字符串时补写公开
     { model: null, object: "chat.completion", choices: [{ message: { role: "assistant", content: "ok" } }] },
   ]) {
     const fetchImpl = async () => jsonResponse(upstream)
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const loaded = await plugin.auth.loader(async () => AUTH())
     const response = await loaded.fetch(URL_CHAT, {
       method: "POST",
@@ -411,7 +426,7 @@ test("loader：429 按 Retry-After 冷却，冷却期内本地返回 429 不撞�
     calls += 1
     return jsonResponse({ message: "too many requests" }, 429, { "retry-after": "30" })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
   const first = await loaded.fetch(URL_CHAT, { method: "POST", body })
@@ -430,7 +445,7 @@ test("usage：两个上游都失败返回错误且不缓存失败", async () => 
     calls += 1
     return jsonResponse({ code: 429, message: "rate limited" }, 429)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const first = await plugin.auth.usage(async () => AUTH())
   const second = await plugin.auth.usage(async () => AUTH())
   assert.ok(first.error)
@@ -442,12 +457,14 @@ test("usage：两个上游都失败返回错误且不缓存失败", async () => 
 test("business：429 / 502 HTML 不再伪装成登录失效", async () => {
   const identity = deviceIdentity("acct-123")
   const plugin429 = await TeleAgentPlugin({}, {
+    apiKey: "test-gateway-key",
     fetch: async () => jsonResponse({ code: 429, message: "limit" }, 429),
   })
   const result429 = await plugin429.auth.usage(async () => AUTH())
   assert.match(result429.error, /429|频繁/u)
 
   const plugin502 = await TeleAgentPlugin({}, {
+    apiKey: "test-gateway-key",
     fetch: async () => new Response("<html>bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } }),
   })
   const result502 = await plugin502.auth.usage(async () => AUTH())
@@ -528,7 +545,7 @@ test("loader：超过并发上限返回本地 429，不撞上游", async () => {
     if (calls <= 2) await new Promise((resolve) => gates.push(resolve))
     return jsonResponse({ model: "chat-flash", choices: [{ message: { role: "assistant", content: "ok" } }] })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
   const first = loaded.fetch(URL_CHAT, { method: "POST", body })
@@ -554,7 +571,7 @@ test("loader：每分钟超过 20 次返回本地 429", async () => {
     calls += 1
     return jsonResponse({ model: "chat-flash", choices: [{ message: { role: "assistant", content: "ok" } }] })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
   for (let i = 0; i < 20; i += 1) {
@@ -574,7 +591,7 @@ test("loader：连续 3 次 401/403 熔断 10 分钟，冷却期内本地 429 �
     calls += 1
     return jsonResponse({ message: "unauthorized" }, 401)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
   for (let i = 0; i < 3; i += 1) {
@@ -595,6 +612,7 @@ test("loader：熔断阈值与时长可通过选项覆盖", async () => {
     return jsonResponse({ message: "unauthorized" }, 401)
   }
   const plugin = await TeleAgentPlugin({}, {
+    apiKey: "test-gateway-key",
     fetch: fetchImpl,
     rateLimit: { authFailureThreshold: 2, authFailureBreakMs: 20, maxPerMinute: 100 },
   })
@@ -616,7 +634,7 @@ test("loader：403 套餐/额度与签名错误不触发熔断", async () => {
     calls += 1
     return jsonResponse({ message: "quota" }, 403)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
   for (let i = 0; i < 4; i += 1) {
@@ -626,6 +644,7 @@ test("loader：403 套餐/额度与签名错误不触发熔断", async () => {
   }
   assert.equal(calls, 4)
   const signing = await TeleAgentPlugin({}, {
+    apiKey: "test-gateway-key",
     fetch: async () => jsonResponse({ code: "40301", message: "sign mismatch" }, 403),
   })
   const signingLoaded = await signing.auth.loader(async () => AUTH())
@@ -647,7 +666,7 @@ test("loader：流式请求的并发名额在响应体读完前不释放", async
       })
     },
   }), { status: 200, headers: { "content-type": "text/event-stream" } })
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, rateLimit: { maxPerMinute: 100 } })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl, rateLimit: { maxPerMinute: 100 } })
   const loaded = await plugin.auth.loader(async () => AUTH())
   const body = JSON.stringify({ model: "chat-flash", messages: [], stream: true })
   const first = await loaded.fetch(URL_CHAT, { method: "POST", body })

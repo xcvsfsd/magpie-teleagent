@@ -1,13 +1,12 @@
 // 对话通道：清洗请求体、透传响应、把上游错误整理成 OpenAI 形状。
 
-import { randomUUID } from "node:crypto"
-
-import { CHAT_TIMEOUT, MAX_OUTPUT, fallbackModels } from "./provider.mjs"
+import { CHAT_TIMEOUT, MAX_OUTPUT, fallbackModels, publicModelIdOf } from "./provider.mjs"
 import { ApiError, CODES, asApiError, errorResponse } from "./errors.mjs"
-import { postChat } from "./client.mjs"
-import { apiModelIdOf, rewriteModelResponse } from "./echo-model.mjs"
+import { postChat, uuidV7 } from "./client.mjs"
+import { apiModelIdOf, rewriteJsonText, rewriteModelResponse } from "./echo-model.mjs"
+import { aggregateSseCompletion } from "./aggregate.mjs"
 
-// 上游只认基础字段（外加 reasoning_effort），多一个整包拒绝。
+// 3.3.0 Go runtime 接受的字段；白名单外字段会被上游整包拒绝。
 const ALLOWED = new Set([
   "model",
   "messages",
@@ -17,6 +16,8 @@ const ALLOWED = new Set([
   "max_tokens",
   "tools",
   "tool_choice",
+  "tool_stream",
+  "stream_options",
   // 上游接受：low 能显著缩短/关闭思维链（实测 reasoning_tokens 归零）
   "reasoning_effort",
 ])
@@ -45,6 +46,11 @@ export function sanitizeChatBody(text, { reasoningEffort } = {}) {
   // 插件级默认思考档位；调用方显式传的 reasoning_effort 优先
   if (reasoningEffort && cleaned.reasoning_effort === undefined) {
     cleaned.reasoning_effort = reasoningEffort
+  }
+  if (cleaned.tool_stream === undefined) cleaned.tool_stream = true
+  if (cleaned.stream_options === undefined) cleaned.stream_options = { include_usage: true }
+  if (Array.isArray(cleaned.tools) && cleaned.tools.length > 0 && cleaned.tool_choice === undefined) {
+    cleaned.tool_choice = "auto"
   }
   if (typeof cleaned.model === "string" && cleaned.model.trim()) {
     cleaned.model = apiModelIdOf(cleaned.model)
@@ -227,14 +233,74 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener?.("abort", onAbort, { once: true })
 })
 
-/** 整轮对话：非流式空响应重试一次；繁忙（503）重试 BUSY_RETRY_DELAYS 次；每次尝试重签 nonce/时间戳；流式透传并归一已知回声 */
-export async function relayChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, busyRetry = busyRetryConfig() }) {
-  const ids = {
-    messageId: `msg_${randomUUID().replace(/-/gu, "")}`,
-    sessionId: `ses_${randomUUID().replace(/-/gu, "")}`,
+async function nonstreamUpstreamResponse(response, requestedModel) {
+  const contentType = String(response.headers.get("content-type") ?? "")
+  const text = await response.text()
+  const headers = cleanBodyHeaders(response.headers)
+  const status = response.status
+  const statusText = response.statusText
+  const completed = { text, headers, status, statusText }
+
+  // 上游固定回 SSE；非流式调用在本地聚合，绝不复用已读完的 Response。
+  if (/html/i.test(contentType)) return completed
+  const completion = aggregateSseCompletion(text, publicModelIdOf(requestedModel))
+  if (completion || /event-stream/i.test(contentType)) {
+    headers.set("content-type", "application/json; charset=utf-8")
+    completed.text = JSON.stringify(completion ?? { object: "chat.completion", choices: [] })
+    return completed
   }
+
+  // 兼容上游/测试桩直接回 JSON：仍只保留一个最终 Response。
+  if (text.trimStart().startsWith("{")) {
+    try {
+      const json = JSON.parse(text)
+      if (Array.isArray(json?.choices)) {
+        headers.set("content-type", "application/json; charset=utf-8")
+        completed.text = rewriteJsonText(text, requestedModel)
+      }
+    } catch {}
+  }
+  return completed
+}
+
+function responseFromCompleted({ text, headers, status, statusText }) {
+  return new Response(text, { status, statusText, headers })
+}
+
+/** 整轮对话：上游固定流式；非流式本地聚合。繁忙重试复用链路 ID，每次尝试重新签名。 */
+export async function relayChat({
+  url,
+  token,
+  identity,
+  body,
+  stream,
+  signal,
+  fetchImpl = fetch,
+  busyRetry = busyRetryConfig(),
+  appVersion,
+  gatewayApiKey,
+}) {
   const requestedModel = requestedModelOf(body)
-  const send = () => postChat({ url, token, identity, body, stream, signal, fetchImpl, ...ids })
+  let parsed
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    throw new ApiError("请求体不是合法 JSON", { status: 400, code: CODES.invalidRequest })
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ApiError("请求体必须是 JSON 对象", { status: 400, code: CODES.invalidRequest })
+  }
+  // stream 只影响客户端响应形态；真正发往上游的字节在签名前固定为流式。
+  const upstreamBody = JSON.stringify({ ...parsed, stream: true })
+  const nowMs = Date.now()
+  const ids = {
+    messageId: `msg_${uuidV7(nowMs)}`,
+    sessionId: `ses_${uuidV7(nowMs)}`,
+    queryId: `q_${uuidV7(nowMs)}`,
+    requestId: uuidV7(nowMs),
+    taskId: uuidV7(nowMs),
+  }
+  const send = () => postChat({ url, token, identity, body: upstreamBody, signal, fetchImpl, appVersion, gatewayApiKey, ...ids })
 
   let response = await send()
 
@@ -245,27 +311,18 @@ export async function relayChat({ url, token, identity, body, stream, signal, fe
     response = await send()
   }
 
-  if (stream || !response.ok) return toClientResponse(response, requestedModel, { stream })
-
-  const text = await response.text()
-  if (/html/i.test(String(response.headers.get("content-type") ?? "")) || !isEmptyCompletion(text)) {
-    return toClientResponse(
-      new Response(text, { status: response.status, headers: cleanBodyHeaders(response.headers) }),
-      requestedModel,
-      { stream: false },
-    )
+  const contentType = String(response.headers.get("content-type") ?? "")
+  if (stream || !response.ok || /html/i.test(contentType)) {
+    return toClientResponse(response, requestedModel, { stream })
   }
+
+  let completed = await nonstreamUpstreamResponse(response, requestedModel)
+  if (!isEmptyCompletion(completed.text)) return responseFromCompleted(completed)
 
   const retried = await send()
   if (!retried.ok) return toClientResponse(retried, requestedModel, { stream: false })
-  const again = await retried.text()
-  if (/html/i.test(String(retried.headers.get("content-type") ?? "")) || !isEmptyCompletion(again)) {
-    return toClientResponse(
-      new Response(again, { status: retried.status, headers: cleanBodyHeaders(retried.headers) }),
-      requestedModel,
-      { stream: false },
-    )
-  }
+  completed = await nonstreamUpstreamResponse(retried, requestedModel)
+  if (!isEmptyCompletion(completed.text)) return responseFromCompleted(completed)
   return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试", {}, requestedModel ? apiModelIdOf(requestedModel) : "")
 }
 

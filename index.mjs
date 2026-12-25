@@ -43,6 +43,7 @@ import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog
 import { createCooldownGate, createRateLimiter, holdConcurrencyUntilDone } from "./src/cooldown.mjs"
 import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody, busyRetryConfig } from "./src/relay.mjs"
 import { chromiumLogin, findBrowser } from "./src/browser.mjs"
+import { installedAppVersion, resolveGatewayKey } from "./src/installation.mjs"
 
 const USAGE_TTL = 60_000
 const CATALOG_TTL = 10 * 60_000
@@ -129,6 +130,8 @@ async function completeLogin(raw, fetchImpl, { desktopMeta } = {}) {
 
 export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
   const fetchImpl = typeof options?.fetch === "function" ? options.fetch : fetch
+  const appVersion = installedAppVersion()
+  const gatewayApiKey = resolveGatewayKey({ explicit: options?.apiKey }).key
   // 插件选项：thinking 档位（网关实测只认 low / high / max）
   const defaultEffort = ["low", "high", "max"].includes(String(options?.reasoningEffort ?? ""))
     ? String(options.reasoningEffort)
@@ -337,7 +340,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
 
         return {
           baseURL: API,
-          apiKey: "", // 用户身份只在 X-Token 里
+          apiKey: "", // 用户身份在 X-Token；网关 key 由对话层单独添加
           headers: { "user-agent": CLIENT_UA },
 
           async fetch(input, init) {
@@ -422,6 +425,8 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   signal: chatSignal(init?.signal ?? request?.signal),
                   fetchImpl,
                   busyRetry,
+                  appVersion,
+                  gatewayApiKey,
                 })
               } catch (error) {
                 rateLimiter.release(account)

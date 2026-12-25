@@ -1,6 +1,6 @@
 // 与上游的 HTTP 层：签名、两套业务头、GET 解析、对话 POST。
 
-import { createHash, createHmac, randomUUID } from "node:crypto"
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
 import { release } from "node:os"
 
 import {
@@ -25,16 +25,27 @@ const hmacHex = (key, text) => createHmac("sha256", key).update(text).digest("he
  *   request    = "superagent-auth-v1\n{METHOD}\n{path?query}\n{ts}\n{nonce}\n{version}\n{sha256(body)}"
  *   signature  = HMAC(derivedKey, request)  // hex
  */
-export function canonicalRequest({ method, pathWithQuery, body, timestamp, nonce }) {
+export function canonicalRequest({ method, pathWithQuery, body, timestamp, nonce, appVersion = CLIENT_VERSION }) {
   return [
     SIGN_PREFIX,
     String(method).toUpperCase(),
     pathWithQuery,
     timestamp,
     nonce,
-    CLIENT_VERSION,
+    appVersion,
     sha256Hex(body),
   ].join("\n")
+}
+
+/** RFC 9562 UUIDv7；随机源可注入，便于离线测试。 */
+export function uuidV7(nowMs = Date.now(), random = randomBytes) {
+  const bytes = random(16)
+  const timestamp = BigInt(Math.floor(nowMs))
+  for (let i = 0; i < 6; i += 1) bytes[i] = Number((timestamp >> BigInt((5 - i) * 8)) & 0xffn)
+  bytes[6] = (bytes[6] & 0x0f) | 0x70
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = bytes.toString("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export function derivedKey({ token, installId, timestamp, nonce }) {
@@ -70,23 +81,45 @@ export function deviceOsVersionOf(platform = process.platform, kernel = release(
   return m ? m[1] : kernel
 }
 
+/** 3.3.0：外层 X-Device-OS 为首字母大写，Forward-Control 内层为小写。 */
+export function deviceOsPairOf(platform = process.platform, kernel = release()) {
+  const os = deviceOsOf(platform, kernel)
+  return os === "windows" ? ["Windows", "windows"] : os === "macos" ? ["macOS", "macos"] : ["Linux", "linux"]
+}
+
+export function osTypeOf(platform = process.platform, kernel = release()) {
+  return deviceOsPairOf(platform, kernel)[0]
+}
+
+export function rendererUa(appVersion = CLIENT_VERSION, platform = process.platform, kernel = release()) {
+  const os = osTypeOf(platform, kernel)
+  const platformPart = os === "Windows"
+    ? "Windows NT 10.0; Win64; x64"
+    : os === "macOS"
+      ? "Macintosh; Intel Mac OS X 10_15_7"
+      : "X11; Linux x86_64"
+  return `Mozilla/5.0 (${platformPart}) AppleWebKit/537.36 (KHTML, like Gecko) TeleAgent/${appVersion} Chrome/150.0.7871.47 Electron/43.1.0 Safari/537.36 superagent/1.0.0`
+}
+
 /** Windows 客户端在对话头里的身份值：usage 归因 scene 用 desktop，不看 magpie */
 export const DESKTOP_CLIENT_TYPE = "desktop"
 
 /** 推理头：身份 + 签名（时间戳秒级，nonce UUID） */
-export function signedHeaders({ token, deviceId, installId, method, pathWithQuery, body, nowMs = Date.now(), nonce = randomUUID() }) {
+export function signedHeaders({ token, deviceId, installId, method, pathWithQuery, body, appVersion = CLIENT_VERSION, nowMs = Date.now(), nonce = randomUUID() }) {
   const timestamp = String(Math.floor(nowMs / 1000))
   const key = derivedKey({ token, installId, timestamp, nonce })
-  const signature = hmacHex(key, canonicalRequest({ method, pathWithQuery, body, timestamp, nonce }))
+  const signature = hmacHex(key, canonicalRequest({ method, pathWithQuery, body, timestamp, nonce, appVersion }))
 
   return {
     "X-Token": token,
     "X-Route-Target": ROUTE_TARGET,
-    "X-App-Version": CLIENT_VERSION,
+    "X-App-Version": appVersion,
     "X-SuperAgent-Device-Id": deviceId,
     "X-SuperAgent-Install-Id": installId,
     "X-SuperAgent-Timestamp": timestamp,
     "X-SuperAgent-Nonce": nonce,
+    "X-Timestamp": timestamp,
+    "X-Nonce": nonce,
     "X-SuperAgent-Sign-Version": SIGN_VERSION,
     "X-SuperAgent-Signature": signature,
   }
@@ -97,22 +130,22 @@ export function signedHeaders({ token, deviceId, installId, method, pathWithQuer
  * userCenter / points/detail 认 `X-SuperAgent-*`；`/api/v1/model-options`
  * 还要渲染进程那套 `X-Timestamp` / `X-Nonce` / `X-OS-Type`，少一个就 40101。
  */
-export function businessHeaders({ token, deviceId, installId, nowMs = Date.now(), nonce = randomUUID() }) {
+export function businessHeaders({ token, deviceId, installId, appVersion = CLIENT_VERSION, nowMs = Date.now(), nonce = randomUUID() }) {
   const seconds = String(Math.floor(nowMs / 1000))
   return {
     "X-Token": token,
     "X-Route-Target": ROUTE_TARGET,
-    "X-App-Version": CLIENT_VERSION,
+    "X-App-Version": appVersion,
     "X-SuperAgent-Timestamp": seconds,
     "X-SuperAgent-Nonce": nonce,
     "X-SuperAgent-Device-Id": deviceId,
     "X-SuperAgent-Install-Id": installId,
     "X-Timestamp": seconds,
     "X-Nonce": nonce,
-    "X-OS-Type": process.platform,
+    "X-OS-Type": osTypeOf(),
     "X-Channel-Id": "",
     "X-Runtime-Env": "",
-    "User-Agent": CLIENT_UA,
+    "User-Agent": rendererUa(appVersion),
     Accept: "application/json",
   }
 }
@@ -204,7 +237,7 @@ export async function fetchUserInfo(token, identity, { fetchImpl = fetch } = {})
  * 桌面端契约：body 为空；X-Token 是当前 token；响应 data.{accessToken,expiresIn,absoluteExpiresAt}。
  * 401/40112-40116 是终止态（要重新登录）；404/405 是旧服务端没有这个端点。
  */
-export async function refreshAccessToken(token, identity, { fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
+export async function refreshAccessToken(token, identity, { fetchImpl = fetch, timeoutMs = 10_000, appVersion = CLIENT_VERSION } = {}) {
   const now = Date.now()
   const response = await fetchImpl(`${BASE}${PATHS.tokenRefresh}`, {
     method: "POST",
@@ -213,10 +246,10 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
       "X-Token": token,
       "X-Timestamp": String(Math.floor(now / 1000)),
       "X-Nonce": randomUUID(),
-      "X-App-Version": CLIENT_VERSION,
-      "X-OS-Type": process.platform,
+      "X-App-Version": appVersion,
+      "X-OS-Type": osTypeOf(),
       "X-SuperAgent-Device-Id": identity.deviceId,
-      "User-Agent": CLIENT_UA,
+      "User-Agent": rendererUa(appVersion),
     },
     body: "",
     signal: AbortSignal.timeout(timeoutMs),
@@ -258,12 +291,45 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
   return { access, expires: now + expiresIn * 1000, ttlMs: expiresIn * 1000 }
 }
 
-/** 对话 POST（签名 + 消息/会话 id + usage 归因头） */
-export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = DESKTOP_CLIENT_TYPE, deviceOs, deviceOsVersion, queryId, rootSessionId, runUnitType, runUnitId, upstreamRequestId, requestId }) {
+/** 3.3.0 对话 POST：固定流式，body/version 先确定再签名。 */
+export function postChat({
+  url,
+  token,
+  identity,
+  body,
+  signal,
+  fetchImpl = fetch,
+  appVersion = CLIENT_VERSION,
+  gatewayApiKey,
+  messageId,
+  sessionId,
+  queryId,
+  requestId,
+  taskId,
+  nonce,
+  nowMs,
+  clientType = DESKTOP_CLIENT_TYPE,
+  deviceOs,
+  deviceOsVersion,
+  upstreamRequestId,
+}) {
+  const key = String(gatewayApiKey ?? "").trim()
+  if (!key) {
+    throw new ApiError("未配置 TeleAgent 网关 apiKey：请设置 TELEAGENT_API_KEY 或插件选项 apiKey", {
+      status: 500,
+      code: CODES.configurationError,
+    })
+  }
+
   const target = new URL(url)
-  const msgId = messageId ?? `msg_${randomUUID().replace(/-/gu, "")}`
-  const sesId = sessionId ?? `ses_${randomUUID().replace(/-/gu, "")}`
-  const qid = queryId ?? msgId
+  const msgId = messageId ?? `msg_${uuidV7(nowMs)}`
+  const sesId = sessionId ?? `ses_${uuidV7(nowMs)}`
+  const qid = queryId ?? `q_${uuidV7(nowMs)}`
+  const reqId = requestId ?? uuidV7(nowMs)
+  const [defaultOsName, defaultOsLower] = deviceOsPairOf()
+  const osName = deviceOs ?? defaultOsName
+  const osLower = deviceOs === undefined ? defaultOsLower : String(deviceOs).toLowerCase()
+  const osVersion = deviceOsVersion ?? deviceOsVersionOf()
   const headers = {
     ...signedHeaders({
       token,
@@ -272,29 +338,33 @@ export function postChat({ url, token, identity, body, stream, signal, fetchImpl
       method: "POST",
       pathWithQuery: `${target.pathname}${target.search}`,
       body,
+      appVersion,
       nowMs,
       nonce,
     }),
     "Content-Type": "application/json",
-    Accept: stream ? "text/event-stream" : "application/json",
+    Accept: "text/event-stream",
     "User-Agent": CLIENT_UA,
+    Authorization: `Bearer ${key}`,
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "X-Request-ID": reqId,
     "x-message-id": msgId,
     "x-session-id": sesId,
-    // usage 归因：官方桌面端由引擎按 TELEAGENT_CLIENT 发 X-TeleAI-Client-Type（默认 desktop），
-    // 平台侧按这个头分 scene。插件按 Windows 桌面端身份模拟，报 desktop，
-    // 不报 magpie（避免审计时被单独标记成第三方工具）。
     "X-TeleAI-Client-Type": clientType,
-    // 设备归因：平台侧按 X-Device-OS 分 controlDeviceOs（windows→Windows版、linux→Linux（信创）版）。
-    // WSL 里 plugin 跑在 linux，但凭据/设备来自 Windows 客户端，按 win32 报更贴近实际设备。
-    "X-Device-OS": deviceOs ?? deviceOsOf(),
-    "X-Device-OS-Version": deviceOsVersion ?? deviceOsVersionOf(),
-    // 链路关联：与桌面端引擎同名的 X-TeleAI-* 系列头，方便上游日志/用量查询对账。
+    "X-Device-OS": deviceOs ?? osName,
+    "X-Device-OS-Version": osVersion,
     "X-TeleAI-Query-ID": qid,
-    "X-TeleAI-Root-Session-ID": rootSessionId ?? sesId,
-    "X-TeleAI-Run-Unit-Type": runUnitType ?? "main",
-    "X-TeleAI-Run-Unit-ID": runUnitId ?? msgId,
-    "X-TeleAI-Upstream-Request-ID": upstreamRequestId ?? randomUUID().replace(/-/gu, ""),
-    "X-Request-ID": requestId ?? randomUUID().replace(/-/gu, ""),
+    "X-TeleAI-Root-Session-ID": sesId,
+    "X-TeleAI-Run-Unit-Type": "agent_loop",
+    "X-TeleAI-Upstream-Request-ID": upstreamRequestId ?? randomUUID(),
+    "X-Superagent-Forward-Control-Client-Type": clientType,
+    "X-Superagent-Forward-Control-Client-Version": appVersion,
+    "X-Superagent-Forward-Control-Device-Id": identity.deviceId,
+    "X-Superagent-Forward-Control-Device-Os": osLower,
+    "X-Superagent-Forward-Control-Device-Os-Version": osVersion,
+    "X-Superagent-Forward-Experience-Improvement": "true",
+    "X-Superagent-Forward-Task-Id": taskId ?? uuidV7(nowMs),
   }
   return fetchImpl(target.toString(), { method: "POST", headers, body, signal })
 }

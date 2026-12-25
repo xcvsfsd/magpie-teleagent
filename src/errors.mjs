@@ -12,6 +12,7 @@ export const CODES = Object.freeze({
   upstreamError: "upstream_error",
   signingError: "signing_error",
   internalError: "internal_error",
+  configurationError: "configuration_error",
   notImplemented: "not_implemented",
 })
 

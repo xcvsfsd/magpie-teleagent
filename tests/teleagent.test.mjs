@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createCipheriv, pbkdf2Sync } from "node:crypto"
+import { createCipheriv, createHmac, pbkdf2Sync } from "node:crypto"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -25,8 +25,10 @@ import {
   readMasterKey,
   tokenFromRecord,
 } from "../src/auth.mjs"
-import { businessHeaders, canonicalRequest, derivedKey, deviceOsOf, deviceOsVersionOf, postChat, refreshAccessToken, signedHeaders } from "../src/client.mjs"
+import { businessHeaders, canonicalRequest, derivedKey, deviceOsOf, deviceOsVersionOf, postChat, refreshAccessToken, rendererUa, signedHeaders, uuidV7 } from "../src/client.mjs"
 import { isEmptyCompletion, isSigningError, sanitizeChatBody } from "../src/relay.mjs"
+import { aggregateSseCompletion } from "../src/aggregate.mjs"
+import { CLIENT_VERSION } from "../src/provider.mjs"
 import { beijingIso, dailyPoints, fetchPackages, fetchPoints, soonestExpiringPackage } from "../src/benefits.mjs"
 import { fetchCatalog } from "../src/catalog.mjs"
 import { decodeTokenValue, findBrowser, tokenFromCookies } from "../src/browser.mjs"
@@ -43,10 +45,23 @@ const VECTOR = Object.freeze({
   timestamp: "1793000000",
   nonce: "00000000-0000-4000-8000-000000000000",
   path: "/superCowork/sapi/api/v1/chat/completions",
+  appVersion: "3.0.1",
   body: "{\"model\":\"chat-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}],\"stream\":false}",
   derivedKey: "7ae1273e27ac6c0d13e0627084f450b32122cc15fd406d609d0d27362d1a21f2",
   signature: "60ce8a1889cc463d8808c18a4121ace71758d0659baa527630781b67c19bbbc3",
 })
+
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+
+function expectedSignature(headers, body, pathWithQuery = VECTOR.path) {
+  const normalized = new Headers(headers)
+  const timestamp = normalized.get("X-SuperAgent-Timestamp")
+  const nonce = normalized.get("X-SuperAgent-Nonce")
+  const appVersion = normalized.get("X-App-Version")
+  const key = derivedKey({ token: VECTOR.token, installId: VECTOR.installId, timestamp, nonce })
+  const canonical = canonicalRequest({ method: "POST", pathWithQuery, body, timestamp, nonce, appVersion })
+  return createHmac("sha256", key).update(canonical).digest("hex")
+}
 
 test("插件装配：config / 两个登录方式 / 五个 auth 钩子 / provider.models 齐备", async () => {
   const plugin = await TeleAgentPlugin({}, {})
@@ -131,6 +146,7 @@ test("签名：canonical string / derived key / 最终签名与固定向量逐�
       body: VECTOR.body,
       timestamp: VECTOR.timestamp,
       nonce: VECTOR.nonce,
+      appVersion: VECTOR.appVersion,
     }).split("\n")[6],
     "f21eb92dd00b4378926051b748d496835e91e06a89f99cf120f9ab9fb5fb7729",
   )
@@ -144,12 +160,21 @@ test("签名：canonical string / derived key / 最终签名与固定向量逐�
     body: VECTOR.body,
     nowMs: VECTOR.nowMs,
     nonce: VECTOR.nonce,
+    appVersion: VECTOR.appVersion,
   })
   assert.equal(headers["X-SuperAgent-Signature"], VECTOR.signature)
   assert.equal(headers["X-SuperAgent-Timestamp"], VECTOR.timestamp) // 秒，不是毫秒
   assert.equal(headers["X-SuperAgent-Sign-Version"], "v1")
   assert.equal(headers["X-Token"], VECTOR.token)
   assert.equal(headers.Authorization, undefined)
+})
+
+test("UUIDv7：版本位为 7、变体位为 8/9/a/b，前 48 位是毫秒时间戳", () => {
+  const nowMs = 1_793_000_000_123
+  const id = uuidV7(nowMs, () => Buffer.alloc(16, 0xff))
+  assert.match(id, UUID_V7)
+  assert.equal(Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16), nowMs)
+  assert.notEqual(uuidV7(nowMs), id)
 })
 
 test("业务头不签名（业务端点实测不需要）", () => {
@@ -159,6 +184,7 @@ test("业务头不签名（业务端点实测不需要）", () => {
     installId: VECTOR.installId,
     nowMs: VECTOR.nowMs,
     nonce: VECTOR.nonce,
+    appVersion: VECTOR.appVersion,
   })
   assert.equal(headers["X-Token"], VECTOR.token)
   // 业务面两套头同时发：superagent 那套 + 渲染进程那套
@@ -167,9 +193,10 @@ test("业务头不签名（业务端点实测不需要）", () => {
   assert.equal(headers["X-SuperAgent-Signature"], undefined)
 })
 
-test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop + X-Device-OS；签名仍覆盖原规范串", () => {
-  // 与签名测试同一条规范串：多加的归因头不进签名，签名不变
-  const headers = signedHeaders({
+test("3.3.0 对话头：UA、Bearer、UUIDv7、Forward-Control 与签名版本一致", async () => {
+  assert.equal(CLIENT_VERSION, "3.3.0")
+  // 归因头不进签名；签名里的 version 必须与 X-App-Version 逐字一致。
+  const signed = signedHeaders({
     token: VECTOR.token,
     deviceId: VECTOR.deviceId,
     installId: VECTOR.installId,
@@ -178,8 +205,9 @@ test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop +
     body: VECTOR.body,
     nowMs: VECTOR.nowMs,
     nonce: VECTOR.nonce,
+    appVersion: "3.3.0",
   })
-  assert.equal(headers["X-TeleAI-Client-Type"], undefined, "归因头只在 postChat 加，不进签名头")
+  assert.equal(signed["X-TeleAI-Client-Type"], undefined, "归因头只在 postChat 加，不进签名头")
 
   assert.equal(deviceOsOf("win32"), "windows")
   assert.equal(deviceOsOf("darwin"), "macos")
@@ -188,31 +216,51 @@ test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop +
 
   let captured
   const fetchImpl = async (_url, init) => {
-    captured = init.headers
+    captured = init
     return new Response(JSON.stringify({ choices: [] }), { status: 200, headers: { "content-type": "application/json" } })
   }
-  postChat({
+  await postChat({
     url: "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
     token: VECTOR.token,
     identity: { deviceId: VECTOR.deviceId, installId: VECTOR.installId },
     body: VECTOR.body,
-    stream: false,
+    gatewayApiKey: "test-gateway-key",
     fetchImpl,
     nowMs: VECTOR.nowMs,
     nonce: VECTOR.nonce,
+    appVersion: "3.3.0",
   })
-  assert.equal(captured["X-TeleAI-Client-Type"], "desktop")
-  assert.equal(captured["X-Device-OS"], deviceOsOf())
-  assert.equal(captured["X-Device-OS-Version"], deviceOsVersionOf())
-  assert.ok(captured["X-TeleAI-Query-ID"], "query id")
-  assert.ok(captured["X-TeleAI-Root-Session-ID"], "root session id")
-  assert.equal(captured["X-TeleAI-Run-Unit-Type"], "main")
-  assert.ok(captured["X-TeleAI-Run-Unit-ID"], "run unit id")
-  assert.ok(captured["X-TeleAI-Upstream-Request-ID"], "upstream request id")
-  assert.ok(captured["X-Request-ID"], "request id")
-  assert.ok(captured["x-session-id"], "会话 id 仍在")
-  assert.ok(captured["x-message-id"], "消息 id 仍在")
-  assert.equal(captured["X-TeleAI-Query-ID"], captured["x-message-id"], "query id 复用 message id")
+  const headers = new Headers(captured.headers)
+  assert.equal(headers.get("User-Agent"), "super-agent/1.0")
+  assert.equal(headers.get("Authorization"), "Bearer test-gateway-key")
+  assert.equal(headers.get("X-App-Version"), "3.3.0")
+  assert.equal(headers.get("X-TeleAI-Client-Type"), "desktop")
+  assert.ok(["Windows", "macOS", "Linux"].includes(headers.get("X-Device-OS")))
+  assert.equal(headers.get("X-Device-OS-Version"), deviceOsVersionOf())
+  assert.match(headers.get("X-TeleAI-Query-ID"), /^q_[0-9a-f-]{36}$/u)
+  assert.match(headers.get("X-TeleAI-Query-ID").slice(2), UUID_V7)
+  assert.match(headers.get("x-message-id"), /^msg_[0-9a-f-]{36}$/u)
+  assert.match(headers.get("x-message-id").slice(4), UUID_V7)
+  assert.match(headers.get("x-session-id"), /^ses_[0-9a-f-]{36}$/u)
+  assert.match(headers.get("x-session-id").slice(4), UUID_V7)
+  assert.match(headers.get("X-Request-ID"), UUID_V7)
+  assert.notEqual(headers.get("X-TeleAI-Query-ID"), headers.get("x-message-id"))
+  assert.equal(headers.get("X-TeleAI-Root-Session-ID"), headers.get("x-session-id"))
+  assert.equal(headers.get("X-TeleAI-Run-Unit-Type"), "agent_loop")
+  assert.equal(headers.get("X-TeleAI-Run-Unit-ID"), null)
+  assert.ok(headers.get("X-TeleAI-Upstream-Request-ID"))
+  assert.equal(headers.get("X-Timestamp"), headers.get("X-SuperAgent-Timestamp"))
+  assert.equal(headers.get("X-Nonce"), headers.get("X-SuperAgent-Nonce"))
+  assert.equal(headers.get("X-Superagent-Forward-Control-Client-Type"), "desktop")
+  assert.equal(headers.get("X-Superagent-Forward-Control-Client-Version"), "3.3.0")
+  assert.equal(headers.get("X-Superagent-Forward-Control-Device-Id"), VECTOR.deviceId)
+  assert.equal(headers.get("X-Superagent-Forward-Control-Device-Os"), headers.get("X-Device-OS").toLowerCase())
+  assert.equal(headers.get("X-Superagent-Forward-Control-Device-Os-Version"), headers.get("X-Device-OS-Version"))
+  assert.equal(headers.get("X-Superagent-Forward-Experience-Improvement"), "true")
+  assert.match(headers.get("X-Superagent-Forward-Task-Id"), UUID_V7)
+  assert.equal(headers.get("Cache-Control"), "no-cache")
+  assert.equal(headers.get("Connection"), "keep-alive")
+  assert.equal(headers.get("X-SuperAgent-Signature"), expectedSignature(headers, captured.body))
 
   // 设备版本映射：WSL 报宿主 Windows，不报 Linux 内核串
   assert.equal(deviceOsVersionOf("win32", "10.0.22631"), "10.0.22631")
@@ -269,6 +317,27 @@ test("sanitizeChatBody：白名单、字段改名、max_tokens 封顶", () => {
   assert.equal(parsed.max_tokens, 40_000) // 40k 未超过 65536，不截断
   assert.equal(parsed.stream, true)
   assert.equal(parsed.reasoning_effort, "low")
+  assert.equal(parsed.tool_stream, true)
+  assert.deepEqual(parsed.stream_options, { include_usage: true })
+
+  const withTools = JSON.parse(sanitizeChatBody(JSON.stringify({
+    model: "chat-flash",
+    tools: [{ type: "function", function: { name: "lookup" } }],
+  })))
+  assert.equal(withTools.tool_choice, "auto")
+  assert.equal(withTools.tool_stream, true)
+  assert.deepEqual(withTools.stream_options, { include_usage: true })
+
+  const explicitStreamOptions = JSON.parse(sanitizeChatBody(JSON.stringify({
+    model: "chat-flash",
+    tools: [{ type: "function", function: { name: "lookup" } }],
+    tool_stream: false,
+    tool_choice: "none",
+    stream_options: { include_usage: false },
+  })))
+  assert.equal(explicitStreamOptions.tool_stream, false)
+  assert.equal(explicitStreamOptions.tool_choice, "none")
+  assert.deepEqual(explicitStreamOptions.stream_options, { include_usage: false })
 
   const capped = JSON.parse(sanitizeChatBody(JSON.stringify({ model: "chat-pro", max_tokens: 999_999 })))
   assert.equal(capped.max_tokens, 65_536)
@@ -308,7 +377,7 @@ test("completeLogin：user_info 回填账号名/uid/设备身份/exp，业务端
     const headers = new Headers(init.headers)
     assert.equal(headers.get("X-Token"), VECTOR.token)
     assert.equal(headers.get("X-SuperAgent-Signature"), null) // 业务端点不签名
-    assert.equal(headers.get("User-Agent"), "opencode/1.2.27 ai-sdk/provider-utils/3.0.20 runtime/bun/1.3.10")
+    assert.equal(headers.get("User-Agent"), rendererUa())
     return jsonResponse({
       code: 200,
       data: { accountId: "acct-123", accountName: "张三", phone: "13800001111" },
@@ -418,7 +487,7 @@ test("usage：只返回一条积分窗口（已用/总量）", async () => {
     }
     throw new Error("unexpected request: " + target)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     uid: "acct-usage",
@@ -464,7 +533,7 @@ test("积分到期：最早到期的有余额积分包 → runsOutAt / runsOut",
       }
       throw new Error("unexpected request: " + target)
     }
-    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
     const auth = {
       access: VECTOR.token,
       uid: "acct-expiry",
@@ -529,7 +598,7 @@ test("checkin：v3 活动未领 → GET jump_url → 重查 completed → claime
     }
     return jsonResponse({ code: 200, data: {} })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     accountId: "测试账号",
@@ -554,7 +623,7 @@ test("checkin：今天已 completed 报 done，不重复领取", async () => {
       },
     })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
   const result = await plugin.auth.checkin(async () => auth)
   assert.equal(result.outcome, "done")
@@ -696,7 +765,7 @@ test("provider.models：按账号过滤隐藏/无权限条目，回退剔除显�
       },
     })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const authA = {
     access: VECTOR.token,
     uid: "acct-a",
@@ -739,7 +808,7 @@ test("loader.fetch：明确禁用/不可用模型本地 400 拒绝，不触发�
     hits.chat += 1
     return jsonResponse({ model: "chat-pro", choices: [{ message: { role: "assistant", content: "ok" } }] })
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     uid: "acct-disabled",
@@ -1036,7 +1105,7 @@ test("refresh：到期前调用 token-refresh 并返回新 access/expires", asyn
     }
     throw new Error("unexpected request: " + url)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" },
@@ -1056,7 +1125,7 @@ test("refresh：旧服务端 404 时退回 user_info 探测，不报错", async 
     }
     throw new Error("unexpected request: " + target)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" },
@@ -1075,18 +1144,33 @@ test("并发上限：账号 metadata 里的 maxConcurrentTasks 更新 auth.maxCo
   assert.equal(plugin.auth.refreshLead, 1_800_000)
 })
 
-test("loader.fetch：清洗 + 签名 + X-Token，不带 Authorization", async () => {
+test("loader.fetch：3.3.0 上游固定流式、默认字段与签名覆盖最终 body，非流式聚合 SSE", async () => {
   let captured
+  const sse = [
+    'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"chat-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"你"}}]}',
+    "",
+    'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"chat-flash","choices":[{"index":0,"delta":{"reasoning_content":"想"}}]}',
+    "",
+    'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"chat-flash","choices":[{"index":0,"delta":{"content":"好","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"look","arguments":"{\\"q\\":"}}]}}]}',
+    "",
+    'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"chat-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"up","arguments":"\\"x\\"}"}}]},"finish_reason":"tool_calls"}]}',
+    "",
+    'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"chat-flash","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}',
+    "",
+    "data: [DONE]",
+    "",
+    "",
+  ].join("\n")
   const fetchImpl = async (url, init) => {
     captured = { url: String(url), init }
-    return new Response(JSON.stringify({
-      id: "chatcmpl-1",
-      choices: [{ message: { role: "assistant", content: "你好" } }],
-    }), { status: 200, headers: { "content-type": "application/json" } })
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
   }
 
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
-  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const auth = {
+    access: VECTOR.token,
+    metadata: { deviceId: VECTOR.deviceId, installId: VECTOR.installId, accountId: "acct-123" },
+  }
   const loaded = await plugin.auth.loader(async () => auth)
 
   const response = await loaded.fetch(
@@ -1098,20 +1182,79 @@ test("loader.fetch：清洗 + 签名 + X-Token，不带 Authorization", async ()
         model: "chat-flash",
         messages: [{ role: "user", content: "hi" }],
         stream: false,
+        tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
         metadata: { dropped: true },
       }),
     },
   )
 
   const headers = new Headers(captured.init.headers)
+  const upstreamBody = JSON.parse(captured.init.body)
   assert.equal(response.status, 200)
+  assert.match(response.headers.get("content-type"), /^application\/json/u)
   assert.equal(captured.url, "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions")
-  assert.equal(JSON.parse(captured.init.body).metadata, undefined)
+  assert.equal(upstreamBody.stream, true, "客户端 stream=false 也固定发给上游流式")
+  assert.equal(upstreamBody.metadata, undefined)
+  assert.equal(upstreamBody.tool_stream, true)
+  assert.deepEqual(upstreamBody.stream_options, { include_usage: true })
+  assert.equal(upstreamBody.tool_choice, "auto")
   assert.equal(headers.get("X-Token"), VECTOR.token)
-  assert.equal(headers.get("Authorization"), null)
+  assert.equal(headers.get("Authorization"), "Bearer test-gateway-key")
   assert.equal(headers.get("X-Route-Target"), "ops-gateway")
-  assert.match(headers.get("X-SuperAgent-Signature"), /^[0-9a-f]{64}$/u)
+  assert.equal(headers.get("X-SuperAgent-Signature"), expectedSignature(headers, captured.init.body))
   assert.match(headers.get("X-SuperAgent-Timestamp"), /^\d{10}$/u) // 秒级
+
+  const payload = await response.json()
+  assert.equal(payload.object, "chat.completion")
+  assert.equal(payload.model, "chat-flash")
+  assert.equal(payload.choices[0].message.content, "你好")
+  assert.equal(payload.choices[0].message.reasoning_content, "想")
+  assert.deepEqual(payload.choices[0].message.tool_calls, [{
+    id: "call_1",
+    type: "function",
+    function: { name: "lookup", arguments: '{"q":"x"}' },
+  }])
+  assert.equal(payload.choices[0].finish_reason, "tool_calls")
+  assert.deepEqual(payload.usage, { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 })
+})
+
+test("aggregateSseCompletion：SSE error 事件转成 ApiError", () => {
+  assert.throws(
+    () => aggregateSseCompletion('event: error\ndata: {"message":"upstream busy"}\n\n'),
+    (error) => error.name === "ApiError" && error.status === 502 && error.code === "upstream_error",
+  )
+  assert.throws(
+    () => aggregateSseCompletion('data: {"error":{"message":"bad stream","status":429}}\n\n'),
+    (error) => error.name === "ApiError" && error.status === 429,
+  )
+})
+
+test("loader.fetch：缺少网关 key 本地报 configurationError，fetchHit=0", async () => {
+  const previous = process.env.TELEAGENT_API_KEY
+  delete process.env.TELEAGENT_API_KEY
+  try {
+    let fetchHit = 0
+    const plugin = await TeleAgentPlugin({}, {
+      fetch: async () => {
+        fetchHit += 1
+        throw new Error("must not fetch")
+      },
+    })
+    const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+    const loaded = await plugin.auth.loader(async () => auth)
+    const response = await loaded.fetch(
+      "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+      { method: "POST", body: JSON.stringify({ model: "chat-flash", messages: [], stream: false }) },
+    )
+    assert.equal(response.status, 500)
+    const payload = await response.json()
+    assert.equal(payload.error.code, "configuration_error")
+    assert.match(payload.error.message, /TELEAGENT_API_KEY|apiKey/u)
+    assert.equal(fetchHit, 0)
+  } finally {
+    if (previous === undefined) delete process.env.TELEAGENT_API_KEY
+    else process.env.TELEAGENT_API_KEY = previous
+  }
 })
 
 test("非流式空响应：重试一次；两次都空报 503", async () => {
@@ -1127,7 +1270,7 @@ test("非流式空响应：重试一次；两次都空报 503", async () => {
       : { choices: [{ message: { role: "assistant", content: "ok" } }] }
     return jsonResponse(payload)
   }
-  const plugin = await TeleAgentPlugin({}, { fetch: flaky })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: flaky })
   const loaded = await plugin.auth.loader(async () => auth)
   const response = await loaded.fetch(url, { method: "POST", body: requestBody })
   assert.equal(response.status, 200)
@@ -1135,7 +1278,7 @@ test("非流式空响应：重试一次；两次都空报 503", async () => {
   assert.equal(calls, 2)
 
   const empty = async () => jsonResponse({ choices: [] })
-  const plugin2 = await TeleAgentPlugin({}, { fetch: empty })
+  const plugin2 = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: empty })
   const loaded2 = await plugin2.auth.loader(async () => auth)
   const response2 = await loaded2.fetch(url, { method: "POST", body: requestBody })
   assert.equal(response2.status, 503)
@@ -1147,7 +1290,7 @@ test("loader.fetch：上游 40301 → 401 + signing_error + kept", async () => {
     JSON.stringify({ code: 40301, message: "检测到客户端版本过低，请检查新版本并升级以继续使用" }),
     { status: 403, headers: { "content-type": "application/json" } },
   )
-  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
   const loaded = await plugin.auth.loader(async () => auth)
 
@@ -1171,7 +1314,7 @@ test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id�
     JSON.stringify({ message: "too many requests" }),
     { status: 429, headers: { "content-type": "application/json", "retry-after": "30" } },
   )
-  const plugin = await TeleAgentPlugin({}, { fetch: fetch429 })
+  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetch429 })
   const loaded = await plugin.auth.loader(async () => auth)
   const response = await loaded.fetch(url, {
     method: "POST",
@@ -1186,6 +1329,7 @@ test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id�
 
   // 未知模型 404：归属 id 原样
   const plugin404 = await TeleAgentPlugin({}, {
+    apiKey: "test-gateway-key",
     fetch: async () => new Response(JSON.stringify({ message: "model not found" }), { status: 404, headers: { "content-type": "application/json" } }),
   })
   const loaded404 = await plugin404.auth.loader(async () => auth)

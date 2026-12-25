@@ -1,5 +1,4 @@
-// 3.0.1 的固定事实：地址、版本、端点、模型兜底表。
-// 来源只有两处：本机安装包（D:\TeleAgent\resources\app.asar）与对上游的真机实测。
+// 协议常量：地址、3.3.0 基线、端点与模型兜底表。
 
 export const PROVIDER = "teleagent"
 export const PROVIDER_NAME = "TeleAgent 星辰超级智能体"
@@ -12,9 +11,9 @@ export const API = `${BASE}/api/v1`
 export const LOGIN_URL = `${ORIGIN}/meter/teleagent-login/middle?redirect_url=${encodeURIComponent(`${ORIGIN}/teleagent`)}`
 
 export const SDK = "@ai-sdk/openai-compatible"
-export const CLIENT_VERSION = "3.0.1"
-// 上游按 UA 认客户端；这个串是官方引擎的默认值。
-export const CLIENT_UA = "opencode/1.2.27 ai-sdk/provider-utils/3.0.20 runtime/bun/1.3.10"
+export const CLIENT_VERSION = "3.3.0"
+// 3.3.0 Go runtime 的对话 UA；业务端点使用完整 Electron renderer UA。
+export const CLIENT_UA = "super-agent/1.0"
 export const ROUTE_TARGET = "ops-gateway"
 
 export const SIGN_PREFIX = "superagent-auth-v1"

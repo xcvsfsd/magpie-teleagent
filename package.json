@@ -43,7 +43,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.mjs && node --check src/auth.mjs && node --check src/benefits.mjs && node --check src/browser.mjs && node --check src/catalog.mjs && node --check src/client.mjs && node --check src/cooldown.mjs && node --check src/echo-model.mjs && node --check src/errors.mjs && node --check src/provider.mjs && node --check src/relay.mjs && node --check src/sse.mjs"
+    "check": "node --check index.mjs && node --check src/aggregate.mjs && node --check src/auth.mjs && node --check src/benefits.mjs && node --check src/browser.mjs && node --check src/catalog.mjs && node --check src/client.mjs && node --check src/cooldown.mjs && node --check src/echo-model.mjs && node --check src/errors.mjs && node --check src/installation.mjs && node --check src/provider.mjs && node --check src/relay.mjs && node --check src/sse.mjs"
   },
   "bugs": {
     "url": "https://github.com/magpie-provider-Zey/magpie-teleagent/issues"
