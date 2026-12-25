@@ -134,3 +134,33 @@ export function aggregateSseCompletion(text, requestedModel = "") {
   if (usage) result.usage = usage
   return result
 }
+
+export function completionToSseText(completion) {
+  if (!completion || !Array.isArray(completion.choices) || completion.choices.length === 0) return ""
+  const base = {}
+  for (const [key, value] of Object.entries(completion)) {
+    if (key !== "choices" && key !== "usage") base[key] = value
+  }
+  base.object = "chat.completion.chunk"
+  const events = []
+  for (const choice of completion.choices) {
+    const message = choice?.message ?? {}
+    const delta = { role: message.role ?? "assistant", content: message.content ?? "" }
+    if (message.reasoning_content !== undefined) delta.reasoning_content = message.reasoning_content
+    events.push({ ...base, choices: [{ index: choice.index ?? 0, delta, finish_reason: null }] })
+    if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+      events.push({
+        ...base,
+        choices: [{
+          index: choice.index ?? 0,
+          delta: { tool_calls: message.tool_calls.map((call, index) => ({ ...call, index })) },
+          finish_reason: null,
+        }],
+      })
+    }
+    events.push({ ...base, choices: [{ index: choice.index ?? 0, delta: {}, finish_reason: choice.finish_reason ?? "stop" }] })
+  }
+  if (completion.usage) events.push({ ...base, choices: [], usage: completion.usage })
+  events.push("[DONE]")
+  return events.map((event) => `data: ${typeof event === "string" ? event : JSON.stringify(event)}`).join("\n\n") + "\n\n"
+}

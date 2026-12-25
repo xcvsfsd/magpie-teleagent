@@ -4,7 +4,10 @@ import { CHAT_TIMEOUT, MAX_OUTPUT, fallbackModels, publicModelIdOf } from "./pro
 import { ApiError, CODES, asApiError, errorResponse } from "./errors.mjs"
 import { postChat, uuidV7 } from "./client.mjs"
 import { apiModelIdOf, rewriteJsonText, rewriteModelResponse } from "./echo-model.mjs"
-import { aggregateSseCompletion } from "./aggregate.mjs"
+import { aggregateSseCompletion, completionToSseText } from "./aggregate.mjs"
+import { sanitizeMessageIdentities } from "./prompt-sanitize.mjs"
+import { mapToolsForUpstream, restoreToolNamesInCompletion } from "./tool-map.mjs"
+import { preflightCompletion, preflightMessages, reviewToolHistory } from "./safety.mjs"
 
 // 3.3.0 Go runtime 接受的字段；白名单外字段会被上游整包拒绝。
 const ALLOWED = new Set([
@@ -23,7 +26,7 @@ const ALLOWED = new Set([
 ])
 
 /** 白名单 + `max_completion_tokens` 改名 + `max_tokens` 封顶 */
-export function sanitizeChatBody(text, { reasoningEffort } = {}) {
+export function sanitizeChatBody(text, { reasoningEffort, phase2 = true } = {}) {
   let raw
   try {
     raw = text ? JSON.parse(text) : {}
@@ -55,6 +58,7 @@ export function sanitizeChatBody(text, { reasoningEffort } = {}) {
   if (typeof cleaned.model === "string" && cleaned.model.trim()) {
     cleaned.model = apiModelIdOf(cleaned.model)
   }
+  if (phase2 !== false) cleaned.messages = sanitizeMessageIdentities(cleaned.messages)
   return JSON.stringify(cleaned)
 }
 
@@ -267,6 +271,72 @@ function responseFromCompleted({ text, headers, status, statusText }) {
   return new Response(text, { status, statusText, headers })
 }
 
+async function phase2NonstreamUpstreamResponse(response, context) {
+  const contentType = String(response.headers.get("content-type") ?? "")
+  const text = await response.text()
+  const headers = cleanBodyHeaders(response.headers)
+  const status = response.status
+  const statusText = response.statusText
+  if (/html/i.test(contentType)) return { text, headers, status, statusText }
+
+  let completion
+  if (/event-stream/i.test(contentType)) {
+    completion = aggregateSseCompletion(text, publicModelIdOf(context.requestedModel))
+  } else if (text.trimStart().startsWith("{")) {
+    try {
+      const json = JSON.parse(text)
+      if (Array.isArray(json?.choices)) completion = json
+    } catch {}
+  }
+
+  if (completion) {
+    await preflightCompletion({ ...context, completion })
+    restoreToolNamesInCompletion(completion, context.toolNames.reverse)
+    headers.set("content-type", "application/json; charset=utf-8")
+    return { text: rewriteJsonText(JSON.stringify(completion), context.requestedModel), headers, status, statusText }
+  }
+
+  if (/event-stream/i.test(contentType)) {
+    headers.set("content-type", "application/json; charset=utf-8")
+    return { text: JSON.stringify({ object: "chat.completion", choices: [] }), headers, status, statusText }
+  }
+  throw new ApiError("TeleAgent 返回了无法识别的响应，已阻止输出", { status: 502, code: CODES.contentCheckFailed })
+}
+
+async function phase2StreamUpstreamResponse(response, context) {
+  const contentType = String(response.headers.get("content-type") ?? "")
+  const text = await response.text()
+  const headers = cleanBodyHeaders(response.headers)
+  const status = response.status
+  const statusText = response.statusText
+
+  let completion
+  if (/event-stream/i.test(contentType)) {
+    completion = aggregateSseCompletion(text, publicModelIdOf(context.requestedModel))
+  } else if (text.trimStart().startsWith("{")) {
+    try {
+      const json = JSON.parse(text)
+      if (Array.isArray(json?.choices)) completion = json
+    } catch {}
+  }
+
+  if (completion) await preflightCompletion({ ...context, completion })
+  if (/event-stream/i.test(contentType)) {
+    if (!completion) {
+      throw new ApiError("TeleAgent 流式响应无法聚合为聊天完成，已阻止输出", { status: 502, code: CODES.contentCheckFailed })
+    }
+    restoreToolNamesInCompletion(completion, context.toolNames.reverse)
+    const output = completionToSseText(completion)
+    return new Response(output, { status, statusText, headers })
+  }
+  if (completion) {
+    restoreToolNamesInCompletion(completion, context.toolNames.reverse)
+    headers.set("content-type", "application/json; charset=utf-8")
+    return new Response(rewriteJsonText(JSON.stringify(completion), context.requestedModel), { status, statusText, headers })
+  }
+  throw new ApiError("TeleAgent 返回了无法识别的响应，已阻止输出", { status: 502, code: CODES.contentCheckFailed })
+}
+
 /** 整轮对话：上游固定流式；非流式本地聚合。繁忙重试复用链路 ID，每次尝试重新签名。 */
 export async function relayChat({
   url,
@@ -279,6 +349,7 @@ export async function relayChat({
   busyRetry = busyRetryConfig(),
   appVersion,
   gatewayApiKey,
+  phase2 = { enabled: false },
 }) {
   const requestedModel = requestedModelOf(body)
   let parsed
@@ -290,18 +361,47 @@ export async function relayChat({
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new ApiError("请求体必须是 JSON 对象", { status: 400, code: CODES.invalidRequest })
   }
+
+  const toolNames = phase2.enabled ? mapToolsForUpstream(parsed) : { forward: new Map(), reverse: new Map(), descriptions: new Map() }
   // stream 只影响客户端响应形态；真正发往上游的字节在签名前固定为流式。
   const upstreamBody = JSON.stringify({ ...parsed, stream: true })
   const nowMs = Date.now()
   const ids = {
     messageId: `msg_${uuidV7(nowMs)}`,
+    assistantMessageId: `msg_${uuidV7(nowMs)}`,
     sessionId: `ses_${uuidV7(nowMs)}`,
     queryId: `q_${uuidV7(nowMs)}`,
     requestId: uuidV7(nowMs),
     taskId: uuidV7(nowMs),
   }
-  const send = () => postChat({ url, token, identity, body: upstreamBody, signal, fetchImpl, appVersion, gatewayApiKey, ...ids })
 
+  if (phase2.enabled) {
+    await preflightMessages({
+      token,
+      messages: parsed.messages,
+      sessionId: ids.sessionId,
+      userMessageId: ids.messageId,
+      assistantMessageId: ids.assistantMessageId,
+      fetchImpl,
+      signal,
+      phase2,
+    })
+    await reviewToolHistory({
+      token,
+      identity,
+      appVersion,
+      sessionId: ids.sessionId,
+      messageId: ids.messageId,
+      messages: parsed.messages,
+      tools: parsed.tools,
+      workspacePath: phase2.workspacePath,
+      fetchImpl,
+      signal,
+      phase2,
+    })
+  }
+
+  const send = () => postChat({ url, token, identity, body: upstreamBody, signal, fetchImpl, appVersion, gatewayApiKey, ...ids })
   let response = await send()
 
   // 上游繁忙：按配置的退避原地再问；签名与消息/会话 id 复用，确保幂等
@@ -312,10 +412,38 @@ export async function relayChat({
   }
 
   const contentType = String(response.headers.get("content-type") ?? "")
-  if (stream || !response.ok || /html/i.test(contentType)) {
+  if (!response.ok || /html/i.test(contentType)) {
     return toClientResponse(response, requestedModel, { stream })
   }
 
+  if (phase2.enabled) {
+    const context = {
+      token,
+      identity,
+      appVersion,
+      sessionId: ids.sessionId,
+      assistantMessageId: ids.assistantMessageId,
+      requestedModel,
+      tools: parsed.tools,
+      toolNames,
+      workspacePath: phase2.workspacePath,
+      fetchImpl,
+      signal,
+      phase2,
+    }
+    if (stream) return phase2StreamUpstreamResponse(response, context)
+
+    let completed = await phase2NonstreamUpstreamResponse(response, context)
+    if (!isEmptyCompletion(completed.text)) return responseFromCompleted(completed)
+
+    const retried = await send()
+    if (!retried.ok) return toClientResponse(retried, requestedModel, { stream: false })
+    completed = await phase2NonstreamUpstreamResponse(retried, context)
+    if (!isEmptyCompletion(completed.text)) return responseFromCompleted(completed)
+    return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试", {}, requestedModel ? apiModelIdOf(requestedModel) : "")
+  }
+
+  if (stream) return toClientResponse(response, requestedModel, { stream })
   let completed = await nonstreamUpstreamResponse(response, requestedModel)
   if (!isEmptyCompletion(completed.text)) return responseFromCompleted(completed)
 

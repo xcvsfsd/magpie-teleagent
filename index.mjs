@@ -138,6 +138,11 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
     : ""
   const rateLimitOptions = options?.rateLimit && typeof options.rateLimit === "object" ? options.rateLimit : undefined
   const busyRetry = busyRetryConfig(options?.busyRetry)
+  const phase2 = {
+    enabled: options?.phase2 !== false,
+    cache: new Map(),
+    workspacePath: String(options?.workspacePath ?? ""),
+  }
 
   const usageCache = new Map()
   const catalogCache = new Map()
@@ -378,7 +383,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               else if (init?.body && typeof init.body.getReader === "function") text = await new Response(init.body).text()
               else if (request) text = await request.text()
 
-              const body = sanitizeChatBody(text, { reasoningEffort: defaultEffort })
+              const body = sanitizeChatBody(text, { reasoningEffort: defaultEffort, phase2: phase2.enabled })
               const payload = JSON.parse(body)
               const requestedModel = typeof payload?.model === "string" ? payload.model.trim() : ""
               if (requestedModel && isUnavailableModel(requestedModel, unavailableFor(fresh))) {
@@ -427,6 +432,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   busyRetry,
                   appVersion,
                   gatewayApiKey,
+                  phase2,
                 })
               } catch (error) {
                 rateLimiter.release(account)

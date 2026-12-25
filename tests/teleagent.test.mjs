@@ -64,7 +64,7 @@ function expectedSignature(headers, body, pathWithQuery = VECTOR.path) {
 }
 
 test("插件装配：config / 两个登录方式 / 五个 auth 钩子 / provider.models 齐备", async () => {
-  const plugin = await TeleAgentPlugin({}, {})
+  const plugin = await TeleAgentPlugin({}, { phase2: false,})
   const cfg = {}
   await plugin.config(cfg)
 
@@ -487,7 +487,7 @@ test("usage：只返回一条积分窗口（已用/总量）", async () => {
     }
     throw new Error("unexpected request: " + target)
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     uid: "acct-usage",
@@ -533,7 +533,7 @@ test("积分到期：最早到期的有余额积分包 → runsOutAt / runsOut",
       }
       throw new Error("unexpected request: " + target)
     }
-    const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+    const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
     const auth = {
       access: VECTOR.token,
       uid: "acct-expiry",
@@ -598,7 +598,7 @@ test("checkin：v3 活动未领 → GET jump_url → 重查 completed → claime
     }
     return jsonResponse({ code: 200, data: {} })
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     accountId: "测试账号",
@@ -623,7 +623,7 @@ test("checkin：今天已 completed 报 done，不重复领取", async () => {
       },
     })
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
   const result = await plugin.auth.checkin(async () => auth)
   assert.equal(result.outcome, "done")
@@ -765,7 +765,7 @@ test("provider.models：按账号过滤隐藏/无权限条目，回退剔除显�
       },
     })
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const authA = {
     access: VECTOR.token,
     uid: "acct-a",
@@ -808,7 +808,7 @@ test("loader.fetch：明确禁用/不可用模型本地 400 拒绝，不触发�
     hits.chat += 1
     return jsonResponse({ model: "chat-pro", choices: [{ message: { role: "assistant", content: "ok" } }] })
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     uid: "acct-disabled",
@@ -1105,7 +1105,7 @@ test("refresh：到期前调用 token-refresh 并返回新 access/expires", asyn
     }
     throw new Error("unexpected request: " + url)
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" },
@@ -1125,7 +1125,7 @@ test("refresh：旧服务端 404 时退回 user_info 探测，不报错", async 
     }
     throw new Error("unexpected request: " + target)
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" },
@@ -1134,7 +1134,7 @@ test("refresh：旧服务端 404 时退回 user_info 探测，不报错", async 
 })
 
 test("并发上限：账号 metadata 里的 maxConcurrentTasks 更新 auth.maxConcurrency", async () => {
-  const plugin = await TeleAgentPlugin({}, {})
+  const plugin = await TeleAgentPlugin({}, { phase2: false,})
   assert.equal(plugin.auth.maxConcurrency, 3)
   await plugin.auth.loader(async () => ({
     access: VECTOR.token,
@@ -1166,7 +1166,7 @@ test("loader.fetch：3.3.0 上游固定流式、默认字段与签名覆盖最�
     return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
   }
 
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = {
     access: VECTOR.token,
     metadata: { deviceId: VECTOR.deviceId, installId: VECTOR.installId, accountId: "acct-123" },
@@ -1234,7 +1234,7 @@ test("loader.fetch：缺少网关 key 本地报 configurationError，fetchHit=0"
   delete process.env.TELEAGENT_API_KEY
   try {
     let fetchHit = 0
-    const plugin = await TeleAgentPlugin({}, {
+    const plugin = await TeleAgentPlugin({}, { phase2: false,
       fetch: async () => {
         fetchHit += 1
         throw new Error("must not fetch")
@@ -1270,7 +1270,7 @@ test("非流式空响应：重试一次；两次都空报 503", async () => {
       : { choices: [{ message: { role: "assistant", content: "ok" } }] }
     return jsonResponse(payload)
   }
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: flaky })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: flaky })
   const loaded = await plugin.auth.loader(async () => auth)
   const response = await loaded.fetch(url, { method: "POST", body: requestBody })
   assert.equal(response.status, 200)
@@ -1278,7 +1278,7 @@ test("非流式空响应：重试一次；两次都空报 503", async () => {
   assert.equal(calls, 2)
 
   const empty = async () => jsonResponse({ choices: [] })
-  const plugin2 = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: empty })
+  const plugin2 = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: empty })
   const loaded2 = await plugin2.auth.loader(async () => auth)
   const response2 = await loaded2.fetch(url, { method: "POST", body: requestBody })
   assert.equal(response2.status, 503)
@@ -1290,7 +1290,7 @@ test("loader.fetch：上游 40301 → 401 + signing_error + kept", async () => {
     JSON.stringify({ code: 40301, message: "检测到客户端版本过低，请检查新版本并升级以继续使用" }),
     { status: 403, headers: { "content-type": "application/json" } },
   )
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetchImpl })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetchImpl })
   const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
   const loaded = await plugin.auth.loader(async () => auth)
 
@@ -1314,7 +1314,7 @@ test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id�
     JSON.stringify({ message: "too many requests" }),
     { status: 429, headers: { "content-type": "application/json", "retry-after": "30" } },
   )
-  const plugin = await TeleAgentPlugin({}, { apiKey: "test-gateway-key", fetch: fetch429 })
+  const plugin = await TeleAgentPlugin({}, { phase2: false, apiKey: "test-gateway-key", fetch: fetch429 })
   const loaded = await plugin.auth.loader(async () => auth)
   const response = await loaded.fetch(url, {
     method: "POST",
@@ -1328,7 +1328,7 @@ test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id�
   assert.equal(payload.error.code, "rate_limited")
 
   // 未知模型 404：归属 id 原样
-  const plugin404 = await TeleAgentPlugin({}, {
+  const plugin404 = await TeleAgentPlugin({}, { phase2: false,
     apiKey: "test-gateway-key",
     fetch: async () => new Response(JSON.stringify({ message: "model not found" }), { status: 404, headers: { "content-type": "application/json" } }),
   })

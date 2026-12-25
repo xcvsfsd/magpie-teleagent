@@ -13,6 +13,10 @@ export const CODES = Object.freeze({
   signingError: "signing_error",
   internalError: "internal_error",
   configurationError: "configuration_error",
+  contentBlocked: "content_blocked",
+  contentCheckFailed: "content_check_failed",
+  securityReviewBlocked: "security_review_blocked",
+  securityReviewFailed: "security_review_failed",
   notImplemented: "not_implemented",
 })
 
